@@ -1,0 +1,10 @@
+services:
+  app:
+    image: ghcr.io/zencodinghub/family-tree:latest
+    ports:
+      - "8088:8088"
+    volumes:
+      - famdata:/app/data
+
+volumes:
+  famdata:

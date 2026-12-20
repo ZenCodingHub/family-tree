@@ -1,0 +1,2202 @@
+mod db;
+mod gedcom;
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use askama::Template;
+use axum::{
+    Router,
+    extract::{Form, Path, Query, Request, State},
+    http::{HeaderMap, StatusCode, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Redirect, Response},
+    routing::{get, post},
+};
+use db::{Db, Role, Session};
+use gedcom::{FamilyRec, Person, Store, Tree};
+use serde::Serialize;
+
+type AppResult<T> = Result<T, AppError>;
+
+struct AppError(StatusCode, String);
+
+impl IntoResponse for AppError {
+    fn into_response(self) -> Response {
+        if self.0.is_server_error() {
+            tracing::error!("app error: {}", self.1);
+        }
+        let html = ErrorPage {
+            title: format!("{} {}", self.0.as_u16(), status_text(self.0)),
+            message: self.1,
+        }
+        .render()
+        .unwrap_or_else(|_| "<p>Something went wrong.</p>".to_string());
+        html_response(self.0, html)
+    }
+}
+
+fn status_text(code: StatusCode) -> &'static str {
+    match code {
+        StatusCode::BAD_REQUEST => "Bad Request",
+        StatusCode::UNAUTHORIZED => "Not Signed In",
+        StatusCode::FORBIDDEN => "Not Allowed",
+        StatusCode::NOT_FOUND => "Not Found",
+        StatusCode::UNPROCESSABLE_ENTITY => "Cannot Save",
+        _ => "Error",
+    }
+}
+
+#[derive(Template)]
+#[template(path = "error.html")]
+struct ErrorPage {
+    title: String,
+    message: String,
+}
+
+impl From<sqlx::Error> for AppError {
+    fn from(e: sqlx::Error) -> Self {
+        AppError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+    }
+}
+
+impl From<std::io::Error> for AppError {
+    fn from(e: std::io::Error) -> Self {
+        AppError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+    }
+}
+
+impl From<anyhow::Error> for AppError {
+    fn from(e: anyhow::Error) -> Self {
+        AppError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+    }
+}
+
+impl From<serde_json::Error> for AppError {
+    fn from(e: serde_json::Error) -> Self {
+        AppError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+    }
+}
+
+fn template_error<E: std::fmt::Display>(e: E) -> AppError {
+    AppError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+}
+
+// ---------------------------------------------------------------- templates
+
+#[derive(Template)]
+#[template(path = "layout.html")]
+struct Layout {
+    signed_in: bool,
+    username: String,
+    role: String,
+    must_change: bool,
+    title: String,
+    content: String,
+    flash: Option<String>,
+}
+
+impl Layout {
+    fn render(session: &Session, title: &str, body: String, flash: Option<String>) -> Response {
+        let (status, html) = Self::render_anonymous(
+            &session.username,
+            session.role.as_str(),
+            session.must_change_password,
+            title,
+            body,
+            flash,
+        );
+        html_response(status, html)
+    }
+
+    /// Layout for pages served without an authenticated session (e.g. login).
+    fn render_anonymous(
+        username: &str,
+        role: &str,
+        must_change: bool,
+        title: &str,
+        body: String,
+        flash: Option<String>,
+    ) -> (StatusCode, String) {
+        let html = Self {
+            signed_in: !username.is_empty(),
+            username: username.to_string(),
+            role: role.to_string(),
+            must_change,
+            title: title.to_string(),
+            content: body,
+            flash,
+        };
+        match html.render() {
+            Ok(html) => (StatusCode::OK, html),
+            Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        }
+    }
+}
+
+/// Build an HTML response with the correct content type.
+fn html_response(status: StatusCode, html: String) -> Response {
+    (
+        status,
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        html,
+    )
+        .into_response()
+}
+
+#[derive(Template)]
+#[template(path = "login.html")]
+struct LoginTpl<'a> {
+    error: Option<&'a str>,
+    username: &'a str,
+}
+
+#[derive(Template)]
+#[template(path = "tree.html")]
+struct TreeTpl {
+    signed_in: bool,
+    username: String,
+    role: String,
+    must_change: bool,
+    base_person_id: String,
+}
+
+#[derive(Template)]
+#[template(path = "roots.html")]
+struct RootsTpl {
+    roots: Vec<RootInfo>,
+}
+
+#[derive(Clone)]
+struct RootInfo {
+    family_id: String,
+    title: String,
+    member_count: usize,
+}
+
+#[derive(Template)]
+#[template(path = "person.html")]
+struct PersonTpl {
+    session_role: String,
+    ind: Person,
+    father: Option<IndRef>,
+    mother: Option<IndRef>,
+    spouse_names: Vec<IndRef>,
+    sibling_names: Vec<IndRef>,
+    child_names: Vec<IndRef>,
+}
+
+#[derive(Clone)]
+struct IndRef {
+    id: String,
+    name: String,
+    detail: String,
+}
+
+#[derive(Template)]
+#[template(path = "family.html")]
+struct FamilyTpl {
+    session_role: String,
+    fam: FamilyRec,
+    husband: Option<IndRef>,
+    wife: Option<IndRef>,
+    children: Vec<IndRef>,
+}
+
+#[derive(Template)]
+#[template(path = "edit_person.html")]
+struct EditPersonTpl {
+    error: Option<String>,
+    ind: Person,
+    people: Vec<IndRef>,
+    spouse_name: Option<String>,
+    parent_father_name: Option<String>,
+    parent_mother_name: Option<String>,
+    /// Current relation ids, pre-selected in the bootstrap-select pickers.
+    parent_father_id: String,
+    parent_mother_id: String,
+    spouse_id: String,
+    /// Existing children (as spouse-parent), pre-selected in the Child picker.
+    child_ids: Vec<String>,
+}
+
+impl EditPersonTpl {
+    fn is_child(&self, id: &str) -> bool {
+        self.child_ids.iter().any(|c| c == id)
+    }
+}
+
+#[derive(Template)]
+#[template(path = "edit_family.html")]
+struct EditFamilyTpl {
+    error: Option<String>,
+    fam: FamilyRec,
+    husbies: Vec<IndRef>,
+    wifes: Vec<IndRef>,
+    children: Vec<IndRef>,
+    available_people: Vec<IndRef>,
+}
+
+#[derive(Template)]
+#[template(path = "password.html")]
+struct PasswordTpl {
+    forced: bool,
+    error: Option<String>,
+}
+
+#[derive(Template)]
+#[template(path = "admin.html")]
+struct AdminTpl<'a> {
+    session: &'a Session,
+    flash: Option<String>,
+    error: Option<String>,
+    users: Vec<(i64, String, String, bool, Option<String>)>,
+    people: Vec<IndRef>,
+}
+
+// ---------------------------------------------------------------- state
+
+#[derive(Clone)]
+struct AppState {
+    db: Arc<Db>,
+    store: Arc<Store>,
+}
+
+// ---------------------------------------------------------------- helpers
+
+const COOKIE: &str = "sid";
+
+fn cookie_token(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(header::COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|raw| {
+            raw.split(';').find_map(|pair| {
+                let (k, v) = pair.split_once('=')?;
+                (k.trim() == COOKIE).then(|| v.trim().to_string())
+            })
+        })
+}
+
+fn set_cookie(token: &str, max_age: Option<i64>) -> String {
+    let mut val = format!("{COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax");
+    if let Some(age) = max_age {
+        val.push_str(&format!("; Max-Age={age}"));
+    }
+    val
+}
+
+async fn session_of(state: &AppState, headers: &HeaderMap) -> Option<Session> {
+    let token = cookie_token(headers)?;
+    state.db.session(&token).await.ok().flatten()
+}
+
+/// Middleware: authenticate everything; force password change when flagged.
+async fn auth_middleware(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
+    let path = req.uri().path().to_string();
+    let Some(session) = session_of(&state, req.headers()).await else {
+        return Redirect::to("/login").into_response();
+    };
+    if session.must_change_password && path != "/account/settings" && path != "/logout" {
+        return Redirect::to("/account/settings").into_response();
+    }
+    req.extensions_mut().insert(session);
+    next.run(req).await
+}
+
+fn ext_session(ext: &axum::http::Extensions) -> Result<Session, AppError> {
+    ext.get::<Session>()
+        .cloned()
+        .ok_or(AppError(StatusCode::UNAUTHORIZED, "login required".into()))
+}
+
+fn require_edit(session: &Session) -> Result<(), AppError> {
+    if session.role.can_edit() {
+        Ok(())
+    } else {
+        Err(AppError(
+            StatusCode::FORBIDDEN,
+            "viewers cannot change the tree".into(),
+        ))
+    }
+}
+
+fn require_admin(session: &Session) -> Result<(), AppError> {
+    if session.role == Role::Admin {
+        Ok(())
+    } else {
+        Err(AppError(StatusCode::FORBIDDEN, "admin only".into()))
+    }
+}
+
+fn norm_xref(id: &str) -> String {
+    id.trim().trim_matches('@').to_string()
+}
+
+fn ind_ref(tree: &Tree, id: &str) -> IndRef {
+    tree.ind(id)
+        .map(|p| IndRef {
+            id: id.to_string(),
+            name: p.name(),
+            detail: p.birt_date.clone().unwrap_or_else(|| {
+                if p.is_alive() {
+                    "living".into()
+                } else {
+                    "deceased".into()
+                }
+            }),
+        })
+        .unwrap_or_else(|| IndRef {
+            id: id.to_string(),
+            name: format!("(unknown: {id})"),
+            detail: String::new(),
+        })
+}
+
+fn opt(s: &str) -> Option<String> {
+    let t = s.trim();
+    if t.is_empty() {
+        None
+    } else {
+        Some(t.to_string())
+    }
+}
+
+fn parse_sex(s: &str) -> Option<char> {
+    match s.trim() {
+        "M" => Some('M'),
+        "F" => Some('F'),
+        "X" => Some('X'),
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------- auth routes
+
+#[derive(serde::Deserialize)]
+struct LoginForm {
+    username: String,
+    password: String,
+}
+
+async fn login_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Some(s) = session_of(&state, &headers).await {
+        let target = if s.must_change_password {
+            "/account/settings"
+        } else {
+            "/"
+        };
+        return Redirect::to(target).into_response();
+    }
+    render_login_page(None, "")
+}
+
+fn render_login_page(error: Option<&str>, username: &str) -> Response {
+    let tpl = LoginTpl { error, username };
+    let body = match tpl.render() {
+        Ok(body) => body,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+    let (status, html) = Layout::render_anonymous("", "", false, "Sign in", body, None);
+    html_response(status, html)
+}
+
+async fn login_submit(State(state): State<AppState>, Form(form): Form<LoginForm>) -> Response {
+    let uname = form.username.trim().to_string();
+    let result = match state.db.authenticate(&uname, &form.password).await {
+        Ok(Some(session)) => match state.db.create_session(session.user_id).await {
+            Ok(token) => {
+                let target = if session.must_change_password {
+                    "/account/settings"
+                } else {
+                    "/"
+                };
+                let mut resp = Redirect::to(target).into_response();
+                resp.headers_mut().insert(
+                    header::SET_COOKIE,
+                    header::HeaderValue::from_str(&set_cookie(&token, Some(14 * 24 * 3600)))
+                        .expect("valid cookie"),
+                );
+                return resp;
+            }
+            Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("db error: {e}")).into_response(),
+        },
+        Ok(None) => {
+            let body = LoginTpl {
+                error: Some("Invalid username or password"),
+                username: &uname,
+            };
+            let html = match body.render() {
+                Ok(html) => html,
+                Err(e) => {
+                    return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+                }
+            };
+            let (_, html) = Layout::render_anonymous("", "", false, "Sign in", html, None);
+            html_response(StatusCode::UNAUTHORIZED, html)
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("db error: {e}")).into_response(),
+    };
+    result
+}
+
+async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Some(token) = cookie_token(&headers) {
+        let _ = state.db.delete_session(&token).await;
+    }
+    let mut resp = Redirect::to("/login").into_response();
+    resp.headers_mut().insert(
+        header::SET_COOKIE,
+        header::HeaderValue::from_static("sid=; Path=/; Max-Age=0"),
+    );
+    resp
+}
+
+// ---------------------------------------------------------------- tree routes
+
+async fn index(State(state): State<AppState>, ext: axum::http::Extensions) -> AppResult<Response> {
+    let session = ext_session(&ext)?;
+    let tree = state.store.tree().await;
+
+    let base_raw = state.db.base_person(session.user_id).await?;
+    let base_person_id = base_raw
+        .as_deref()
+        .map(|b| b.trim().trim_matches('@').to_string())
+        .filter(|b| tree.ind(b).is_some())
+        .unwrap_or_default();
+
+    let body = TreeTpl {
+        signed_in: true,
+        username: session.username.clone(),
+        role: session.role.as_str().to_string(),
+        must_change: session.must_change_password,
+        base_person_id,
+    }
+    .render()
+    .map_err(template_error)?;
+    Ok(html_response(StatusCode::OK, body))
+}
+
+/// Descendants of a family, including spouses and descendants of later marriages.
+fn descendant_ids(tree: &Tree, fam: &FamilyRec) -> HashSet<String> {
+    let mut members = HashSet::new();
+    let mut visited_families = HashSet::new();
+    let mut queue: Vec<String> = fam
+        .husband
+        .iter()
+        .chain(fam.wife.iter())
+        .chain(fam.children.iter())
+        .cloned()
+        .collect();
+
+    while let Some(id) = queue.pop() {
+        if !tree.individuals.contains_key(&id) || !members.insert(id.clone()) {
+            continue;
+        }
+        for spouse_family in tree.parent_families(&id) {
+            if !visited_families.insert(spouse_family.id.clone()) {
+                continue;
+            }
+            queue.extend(
+                spouse_family
+                    .husband
+                    .iter()
+                    .chain(spouse_family.wife.iter())
+                    .chain(spouse_family.children.iter())
+                    .cloned(),
+            );
+        }
+    }
+    members
+}
+
+async fn person(
+    State(state): State<AppState>,
+    ext: axum::http::Extensions,
+    Path(id): Path<String>,
+) -> AppResult<Response> {
+    let session = ext_session(&ext)?;
+    let tree = state.store.tree().await;
+    let ind_id = norm_xref(&id);
+    let Some(ind) = tree.ind(&ind_id) else {
+        return Err(AppError(StatusCode::NOT_FOUND, "person not found".into()));
+    };
+    let fams: Vec<&FamilyRec> = tree.child_families(&ind_id);
+    let father = fams
+        .first()
+        .and_then(|f| f.husband.as_deref())
+        .map(|fid| ind_ref(&tree, fid));
+    let mother = fams
+        .first()
+        .and_then(|f| f.wife.as_deref())
+        .map(|fid| ind_ref(&tree, fid));
+    let spouse_names: Vec<IndRef> = tree
+        .parent_families(&ind_id)
+        .into_iter()
+        .flat_map(|f| {
+            f.husband
+                .iter()
+                .chain(f.wife.iter())
+                .filter(|s| s.as_str() != ind_id.as_str())
+        })
+        .map(|s| ind_ref(&tree, s))
+        .collect();
+    let mut sibling_names: Vec<IndRef> = fams
+        .iter()
+        .flat_map(|f| f.children.iter())
+        .filter(|c| c.as_str() != ind_id.as_str())
+        .map(|c| ind_ref(&tree, c))
+        .collect();
+    sibling_names.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut child_names: Vec<IndRef> = tree
+        .parent_families(&ind_id)
+        .into_iter()
+        .flat_map(|f| f.children.iter())
+        .map(|c| ind_ref(&tree, c))
+        .collect();
+    child_names.sort_by(|a, b| a.name.cmp(&b.name));
+
+    let body = PersonTpl {
+        session_role: session.role.as_str().to_string(),
+        ind: ind.clone(),
+        father,
+        mother,
+        spouse_names,
+        sibling_names,
+        child_names,
+    }
+    .render()
+    .map_err(template_error)?;
+    Ok(Layout::render(&session, &ind.name(), body, None))
+}
+
+async fn family(
+    State(state): State<AppState>,
+    ext: axum::http::Extensions,
+    Path(id): Path<String>,
+) -> AppResult<Response> {
+    let session = ext_session(&ext)?;
+    let tree = state.store.tree().await;
+    let fam_id = norm_xref(&id);
+    let Some(fam) = tree.fam(&fam_id) else {
+        return Err(AppError(StatusCode::NOT_FOUND, "family not found".into()));
+    };
+    let mut children: Vec<IndRef> = fam.children.iter().map(|c| ind_ref(&tree, c)).collect();
+    children.sort_by(|a, b| a.name.cmp(&b.name));
+    let body = FamilyTpl {
+        session_role: session.role.as_str().to_string(),
+        fam: fam.clone(),
+        husband: fam.husband.as_deref().map(|i| ind_ref(&tree, i)),
+        wife: fam.wife.as_deref().map(|i| ind_ref(&tree, i)),
+        children,
+    }
+    .render()
+    .map_err(template_error)?;
+    Ok(Layout::render(&session, "FamilyRec", body, None))
+}
+
+async fn roots(State(state): State<AppState>, ext: axum::http::Extensions) -> AppResult<Response> {
+    let session = ext_session(&ext)?;
+    let tree = state.store.tree().await;
+    // Roots: families where neither spouse has parents in this tree.
+    let mut roots = Vec::new();
+    for fam in tree.families.values() {
+        let spouse_rooted = |id: &Option<String>| -> bool {
+            id.as_ref()
+                .map(|i| !tree.parents_of.contains_key(i))
+                .unwrap_or(true)
+        };
+        if spouse_rooted(&fam.husband) && spouse_rooted(&fam.wife) {
+            let title = format!(
+                "{} & {}",
+                fam.husband
+                    .as_deref()
+                    .and_then(|i| tree.ind(i))
+                    .map(|i| i.name())
+                    .unwrap_or_else(|| "?".into()),
+                fam.wife
+                    .as_deref()
+                    .and_then(|i| tree.ind(i))
+                    .map(|i| i.name())
+                    .unwrap_or_else(|| "?".into()),
+            );
+            let members = descendant_ids(&tree, fam);
+            roots.push(RootInfo {
+                family_id: fam.id.clone(),
+                title,
+                member_count: members.len(),
+            });
+        }
+    }
+    roots.sort_by(|a, b| b.member_count.cmp(&a.member_count));
+    let body = RootsTpl { roots }.render().map_err(template_error)?;
+    Ok(Layout::render(&session, "RootFamilies", body, None))
+}
+
+// ---------------------------------------------------------------- edit routes
+
+#[derive(serde::Deserialize)]
+struct PersonForm {
+    given: String,
+    surname: String,
+    sex: String,
+    birt_year: String,
+    birt_note: String,
+    death_year: String,
+    death_note: String,
+    note: String,
+    /// Family this person belongs to as a child ("new" = create one from the
+    /// parent dropdowns below, or an existing family id).
+    #[serde(default)]
+    famc: String,
+    /// Parent-relationship selects (used when famc == "new" or to add a
+    /// parent-family for this person).
+    #[serde(default)]
+    parent_father: String,
+    #[serde(default)]
+    parent_mother: String,
+    /// Spouse of this person ("new" = create a family with this spouse).
+    #[serde(default)]
+    spouse: String,
+    /// Children: a multi-select posted as repeated `add_child` fields or a
+    /// comma/space-separated list. Each selected child is placed in a family
+    /// with this person as parent.
+    #[serde(default, deserialize_with = "deserialize_multi")]
+    add_child: Vec<String>,
+}
+
+/// Deserialize a multi-value form field posted as a single string, splitting
+/// on commas/spaces. (Bootstrap-select `multiple` normally posts repeated
+/// fields, but urlencoded collapses those to the last value, so the frontend
+/// joins the selection into one comma-separated field.)
+fn deserialize_multi<'de, D>(d: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let s = <Option<String> as serde::Deserialize>::deserialize(d)?;
+    Ok(match s {
+        None => Vec::new(),
+        Some(s) => s
+            .split([',', ' ', '\t'])
+            .map(|p| p.trim())
+            .filter(|p| !p.is_empty())
+            .map(|p| p.to_string())
+            .collect(),
+    })
+}
+
+/// Resolve a person-select value: "" -> None, "new" is invalid here,
+/// otherwise a normalized existing-or-empty id.
+fn sel_person(v: &str) -> Option<String> {
+    let v = norm_xref(v);
+    if v.is_empty() || v == "new" {
+        None
+    } else {
+        Some(v)
+    }
+}
+
+/// All people as (id, name) sorted by name, for the relationship dropdowns.
+fn people_options(tree: &Tree) -> Vec<IndRef> {
+    let mut v: Vec<IndRef> = tree
+        .individuals
+        .values()
+        .map(|p| IndRef {
+            id: p.id.clone(),
+            name: p.name(),
+            detail: p.birt_date.clone().unwrap_or_default(),
+        })
+        .collect();
+    v.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    v
+}
+
+/// Next free xref id in the given namespace: 'I' for individuals, 'F' for
+/// families. Each namespace is checked on its own so a new individual can
+/// never collide with an existing (or vice versa).
+fn next_free(tree: &Tree, prefix: char) -> String {
+    let mut n = 1u32;
+    loop {
+        let cand = format!("{prefix}{n}");
+        let taken = match prefix {
+            'I' => tree.individuals.contains_key(&cand),
+            _ => tree.families.contains_key(&cand),
+        };
+        if !taken {
+            return cand;
+        }
+        n += 1;
+    }
+}
+
+/// Apply the relationship selections (parents / spouse / child) to a freshly
+/// built or edited individual. `nid` is the person being saved.
+/// Err(msg) when a referenced person/family does not exist.
+fn apply_relations(tree: &mut Tree, nid: &str, form: &PersonForm) -> Result<(), String> {
+    // --- parents (child-family) ---
+    let father = sel_person(&form.parent_father);
+    let mother = sel_person(&form.parent_mother);
+    if let Some(p) = &father {
+        if !tree.individuals.contains_key(p) {
+            return Err(format!("unknown father: {p}"));
+        }
+    }
+    if let Some(p) = &mother {
+        if !tree.individuals.contains_key(p) {
+            return Err(format!("unknown mother: {p}"));
+        }
+    }
+    if let Some(ind) = tree.individuals.get_mut(nid) {
+        let famc = norm_xref(&form.famc);
+        let target = match famc.as_str() {
+            "" => ind.famc.clone(),
+            "new" => None, // created below
+            other => {
+                if !tree.families.contains_key(other) {
+                    return Err("unknown or invalid person in relationships".into());
+                }
+                Some(other.to_string())
+            }
+        };
+        // remove from previous family's child list
+        if let Some(old) = ind.famc.take() {
+            if let Some(f) = tree.families.get_mut(&old) {
+                f.children.retain(|c| c != nid);
+            }
+        }
+        if let Some(fam_id) = target {
+            ind.famc = Some(fam_id.clone());
+            if let Some(f) = tree.families.get_mut(&fam_id) {
+                if !f.children.iter().any(|c| c == nid) {
+                    f.children.push(nid.to_string());
+                }
+            }
+        }
+        if famc == "new" || father.is_some() || mother.is_some() {
+            let fam_id = next_free(tree, 'F');
+            let fam = FamilyRec {
+                id: fam_id.clone(),
+                husband: father.clone(),
+                wife: mother.clone(),
+                marriage_date: None,
+                marriage_place: None,
+                children: vec![nid.to_string()],
+            };
+            for parent in fam.husband.iter().chain(fam.wife.iter()) {
+                if let Some(p) = tree.individuals.get_mut(parent) {
+                    if !p.fams.iter().any(|f| f == &fam_id) {
+                        p.fams.push(fam_id.clone());
+                    }
+                }
+            }
+            if let Some(ind2) = tree.individuals.get_mut(nid) {
+                ind2.famc = Some(fam_id.clone());
+            }
+            tree.families.insert(fam_id, fam);
+        }
+    }
+
+    // --- spouse family ---
+    let spouse = sel_person(&form.spouse);
+    if let Some(sp) = spouse {
+        if !tree.individuals.contains_key(&sp) {
+            return Err("unknown or invalid person in relationships".into());
+        }
+        let fam_id = next_free(tree, 'F');
+        let female = tree.ind(nid).map(|p| p.sex) == Some(Some('F'));
+        let (husb, wif) = if female {
+            (Some(sp.clone()), Some(nid.to_string()))
+        } else {
+            (Some(nid.to_string()), Some(sp.clone()))
+        };
+        let fam = FamilyRec {
+            id: fam_id.clone(),
+            husband: husb,
+            wife: wif,
+            marriage_date: None,
+            marriage_place: None,
+            children: Vec::new(),
+        };
+        for pid in fam.husband.iter().chain(fam.wife.iter()) {
+            if let Some(p) = tree.individuals.get_mut(pid) {
+                if !p.fams.iter().any(|f| f == &fam_id) {
+                    p.fams.push(fam_id.clone());
+                }
+            }
+        }
+        tree.families.insert(fam_id, fam);
+    }
+
+    // --- children: one family per selected child, with this person as parent ---
+    for raw in &form.add_child {
+        let cid = norm_xref(raw);
+        if cid.is_empty() {
+            continue;
+        }
+        if cid == nid || !tree.individuals.contains_key(&cid) {
+            return Err("unknown or invalid person in relationships".into());
+        }
+        let fam_id = next_free(tree, 'F');
+        // Gender-aware parent placement.
+        let (husb, wif) = if tree.ind(nid).map(|p| p.sex) == Some(Some('F')) {
+            (None, Some(nid.to_string()))
+        } else {
+            (Some(nid.to_string()), None)
+        };
+        let fam = FamilyRec {
+            id: fam_id.clone(),
+            husband: husb,
+            wife: wif,
+            marriage_date: None,
+            marriage_place: None,
+            children: vec![cid.clone()],
+        };
+        for pid in fam.husband.iter().chain(fam.wife.iter()) {
+            if let Some(p) = tree.individuals.get_mut(pid) {
+                if !p.fams.iter().any(|f| f == &fam_id) {
+                    p.fams.push(fam_id.clone());
+                }
+            }
+        }
+        if let Some(c) = tree.individuals.get_mut(&cid) {
+            c.famc = Some(fam_id.clone());
+        }
+        tree.families.insert(fam_id, fam);
+    }
+    Ok(())
+}
+
+async fn new_person_form(
+    State(state): State<AppState>,
+    ext: axum::http::Extensions,
+) -> AppResult<Response> {
+    let session = ext_session(&ext)?;
+    require_edit(&session)?;
+    let tree = state.store.tree().await;
+    let body = EditPersonTpl {
+        error: None,
+        ind: Person {
+            id: String::new(),
+            given: String::new(),
+            surname: String::new(),
+            sex: None,
+            birt_date: None,
+            birt_place: None,
+            death_date: None,
+            death_place: None,
+            famc: None,
+            fams: Vec::new(),
+            note: None,
+        },
+        people: people_options(&tree),
+        spouse_name: None,
+        parent_father_name: None,
+        parent_mother_name: None,
+        parent_father_id: String::new(),
+        parent_mother_id: String::new(),
+        spouse_id: String::new(),
+        child_ids: Vec::new(),
+    }
+    .render()
+    .map_err(template_error)?;
+    Ok(Layout::render(&session, "Add person", body, None))
+}
+
+async fn edit_person_page(
+    State(state): State<AppState>,
+    ext: axum::http::Extensions,
+    Path(id): Path<String>,
+) -> AppResult<Response> {
+    let session = ext_session(&ext)?;
+    require_edit(&session)?;
+    let tree = state.store.tree().await;
+    let ind_id = norm_xref(&id);
+    let Some(ind) = tree.ind(&ind_id) else {
+        return Err(AppError(StatusCode::NOT_FOUND, "person not found".into()));
+    };
+    let rel = current_relation_ids(&tree, &ind_id);
+    let body = EditPersonTpl {
+        error: None,
+        ind: ind.clone(),
+        people: people_options(&tree),
+        spouse_name: current_spouse_name(&tree, &ind_id),
+        parent_father_name: current_parent_name(&tree, &ind_id, true),
+        parent_mother_name: current_parent_name(&tree, &ind_id, false),
+        parent_father_id: rel.0.clone(),
+        parent_mother_id: rel.1.clone(),
+        spouse_id: rel.2.clone(),
+        child_ids: current_child_ids(&tree, &ind_id),
+    }
+    .render()
+    .map_err(template_error)?;
+    Ok(Layout::render(
+        &session,
+        &format!("Edit {}", ind.name()),
+        body,
+        None,
+    ))
+}
+
+/// Current relation ids for pre-selecting the edit-form dropdowns.
+fn current_relation_ids(tree: &Tree, id: &str) -> (String, String, String) {
+    let fams = tree.child_families(id);
+    let (father, mother) = match fams.first() {
+        Some(f) => (
+            f.husband.clone().unwrap_or_default(),
+            f.wife.clone().unwrap_or_default(),
+        ),
+        None => (String::new(), String::new()),
+    };
+    let spouse = tree
+        .parent_families(id)
+        .iter()
+        .flat_map(|f| f.husband.iter().chain(f.wife.iter()))
+        .find(|s| s.as_str() != id)
+        .cloned()
+        .unwrap_or_default();
+    (father, mother, spouse)
+}
+
+/// Ids of people who are children of `id` in families where they are a spouse.
+fn current_child_ids(tree: &Tree, id: &str) -> Vec<String> {
+    tree.parent_families(id)
+        .iter()
+        .flat_map(|f| f.children.iter().cloned())
+        .collect()
+}
+
+fn current_spouse_name(tree: &Tree, id: &str) -> Option<String> {
+    tree.parent_families(id)
+        .iter()
+        .flat_map(|f| f.husband.iter().chain(f.wife.iter()))
+        .find(|s| s.as_str() != id)
+        .and_then(|s| tree.ind(s).map(|p| p.name()))
+}
+
+fn current_parent_name(tree: &Tree, id: &str, father: bool) -> Option<String> {
+    let fams = tree.child_families(id);
+    let fam = fams.first()?;
+    let pid = if father {
+        fam.husband.as_deref()?
+    } else {
+        fam.wife.as_deref()?
+    };
+    tree.ind(pid).map(|p| p.name())
+}
+
+async fn edit_person_submit(
+    State(state): State<AppState>,
+    ext: axum::http::Extensions,
+    Path(id): Path<String>,
+    Form(form): Form<PersonForm>,
+) -> AppResult<Response> {
+    let session = ext_session(&ext)?;
+    require_edit(&session)?;
+    let ind_id = norm_xref(&id);
+    let ind_id_for_closure = ind_id.clone();
+    let rel_err: std::sync::Arc<std::sync::Mutex<Option<String>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(None));
+    let rel_slot = rel_err.clone();
+    let ok = state
+        .store
+        .mutate(move |tree| {
+            let Some(ind) = tree.individuals.get_mut(ind_id_for_closure.as_str()) else {
+                return false;
+            };
+            ind.given = form.given.trim().to_string();
+            ind.surname = form.surname.trim().to_string();
+            ind.sex = parse_sex(&form.sex);
+            ind.birt_date = merge_date(&form.birt_year, &form.birt_note);
+            ind.birt_place = opt(&form.birt_note);
+            ind.death_date = merge_date(&form.death_year, &form.death_note);
+            ind.death_place = opt(&form.death_note);
+            ind.note = opt(&form.note);
+            match apply_relations(tree, ind_id_for_closure.as_str(), &form) {
+                Ok(()) => true,
+                Err(e) => {
+                    *rel_slot.lock().unwrap() = Some(e);
+                    false
+                }
+            }
+        })
+        .await
+        .map_err(AppError::from)?;
+    let rel_error = rel_err.lock().unwrap().take();
+    let flash = if !ok {
+        rel_error
+    } else {
+        Some("Person saved and family_tree.ged updated.".to_string())
+    };
+    let tree = state.store.tree().await;
+    let Some(ind) = tree.ind(&ind_id) else {
+        return Err(AppError(StatusCode::NOT_FOUND, "person not found".into()));
+    };
+    let rel = current_relation_ids(&tree, &ind_id);
+    let body = EditPersonTpl {
+        error: if ok {
+            None
+        } else {
+            Some("Save failed (unknown person or family).".into())
+        },
+        ind: ind.clone(),
+        people: people_options(&tree),
+        spouse_name: current_spouse_name(&tree, &ind_id),
+        parent_father_name: current_parent_name(&tree, &ind_id, true),
+        parent_mother_name: current_parent_name(&tree, &ind_id, false),
+        parent_father_id: rel.0.clone(),
+        parent_mother_id: rel.1.clone(),
+        spouse_id: rel.2.clone(),
+        child_ids: current_child_ids(&tree, &ind_id),
+    }
+    .render()
+    .map_err(template_error)?;
+    Ok(Layout::render(
+        &session,
+        &format!("Edit {}", ind.name()),
+        body,
+        flash,
+    ))
+}
+
+/// Combine the year select and the free-text note into one GEDCOM date value.
+fn merge_date(year: &str, note: &str) -> Option<String> {
+    let y = year.trim();
+    let n = note.trim();
+    match (y.is_empty(), n.is_empty()) {
+        (true, true) => None,
+        (false, true) => Some(y.to_string()),
+        (true, false) => Some(n.to_string()),
+        (false, false) => Some(format!("{n} {y}")),
+    }
+}
+
+async fn add_person(
+    State(state): State<AppState>,
+    ext: axum::http::Extensions,
+    Form(form): Form<PersonForm>,
+) -> AppResult<Response> {
+    let session = ext_session(&ext)?;
+    require_edit(&session)?;
+    if form.given.trim().is_empty() && form.surname.trim().is_empty() {
+        return Ok((StatusCode::BAD_REQUEST, "Name is required").into_response());
+    }
+    let new_id = {
+        let tree = state.store.tree().await;
+        let mut n = 1u32;
+        loop {
+            let cand = format!("I{n}");
+            if !tree.individuals.contains_key(&cand) {
+                break cand;
+            }
+            n += 1;
+        }
+    };
+    let redirect_path = format!("/p/{new_id}");
+    let rel_err: std::sync::Arc<std::sync::Mutex<Option<String>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(None));
+    let rel_slot = rel_err.clone();
+    let ok = state
+        .store
+        .mutate(move |tree| {
+            let nid = new_id;
+            if tree.individuals.contains_key(&nid) {
+                return false;
+            }
+            let ind = Person {
+                id: nid.clone(),
+                given: form.given.trim().to_string(),
+                surname: form.surname.trim().to_string(),
+                sex: parse_sex(&form.sex),
+                birt_date: merge_date(&form.birt_year, &form.birt_note),
+                birt_place: opt(&form.birt_note),
+                death_date: merge_date(&form.death_year, &form.death_note),
+                death_place: opt(&form.death_note),
+                famc: None,
+                fams: Vec::new(),
+                note: opt(&form.note),
+            };
+            tree.individuals.insert(nid.clone(), ind);
+            match apply_relations(tree, &nid, &form) {
+                Ok(()) => true,
+                Err(e) => {
+                    *rel_slot.lock().unwrap() = Some(e);
+                    false
+                }
+            }
+        })
+        .await
+        .map_err(AppError::from)?;
+    if ok {
+        Ok(Redirect::to(&redirect_path).into_response())
+    } else {
+        let msg = rel_err
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap_or_else(|| "could not add person".into());
+        // Render the form again with the error instead of a bare 500.
+        Err(AppError(StatusCode::UNPROCESSABLE_ENTITY, msg))
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct FamilyForm {
+    #[serde(default)]
+    husband: String,
+    #[serde(default)]
+    wife: String,
+    #[serde(default)]
+    marriage_date: String,
+    #[serde(default)]
+    marriage_place: String,
+    #[serde(default)]
+    add_child: String,
+    #[serde(default)]
+    remove_child: Vec<String>,
+    #[serde(default)]
+    remove_husband: String,
+    #[serde(default)]
+    remove_wife: String,
+}
+
+fn available_people(tree: &Tree, fam: &FamilyRec) -> Vec<IndRef> {
+    let mut v: Vec<IndRef> = tree
+        .individuals
+        .values()
+        .filter(|i| {
+            !fam.children.contains(&i.id)
+                && fam.husband.as_deref() != Some(i.id.as_str())
+                && fam.wife.as_deref() != Some(i.id.as_str())
+        })
+        .map(|i| IndRef {
+            id: i.id.clone(),
+            name: i.name(),
+            detail: String::new(),
+        })
+        .collect();
+    v.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    v
+}
+
+async fn edit_family_page(
+    State(state): State<AppState>,
+    ext: axum::http::Extensions,
+    Path(id): Path<String>,
+) -> AppResult<Response> {
+    let session = ext_session(&ext)?;
+    require_edit(&session)?;
+    let tree = state.store.tree().await;
+    let fam_id = norm_xref(&id);
+    let Some(fam) = tree.fam(&fam_id) else {
+        return Err(AppError(StatusCode::NOT_FOUND, "family not found".into()));
+    };
+    let body = EditFamilyTpl {
+        error: None,
+        fam: fam.clone(),
+        husbies: fam.husband.iter().map(|h| ind_ref(&tree, h)).collect(),
+        wifes: fam.wife.iter().map(|w| ind_ref(&tree, w)).collect(),
+        children: fam.children.iter().map(|c| ind_ref(&tree, c)).collect(),
+        available_people: available_people(&tree, fam),
+    }
+    .render()
+    .map_err(template_error)?;
+    Ok(Layout::render(&session, "Edit family", body, None))
+}
+
+async fn edit_family_submit(
+    State(state): State<AppState>,
+    ext: axum::http::Extensions,
+    Path(id): Path<String>,
+    Form(form): Form<FamilyForm>,
+) -> AppResult<Response> {
+    let session = ext_session(&ext)?;
+    require_edit(&session)?;
+    let fam_id = norm_xref(&id);
+    let ok = state
+        .store
+        .mutate(|tree| {
+            let Some(fam) = tree.families.get_mut(&fam_id) else {
+                return false;
+            };
+            fam.marriage_date = opt(&form.marriage_date);
+            fam.marriage_place = opt(&form.marriage_place);
+            if !form.remove_husband.trim().is_empty() {
+                if let Some(h) = fam.husband.take() {
+                    if let Some(i) = tree.individuals.get_mut(&h) {
+                        i.fams.retain(|f| f != &fam_id);
+                    }
+                }
+            }
+            if !form.remove_wife.trim().is_empty() {
+                if let Some(w) = fam.wife.take() {
+                    if let Some(i) = tree.individuals.get_mut(&w) {
+                        i.fams.retain(|f| f != &fam_id);
+                    }
+                }
+            }
+            if !form.husband.trim().is_empty() {
+                let h = norm_xref(&form.husband);
+                if !tree.individuals.contains_key(&h) {
+                    return false;
+                }
+                fam.husband = Some(h.clone());
+                if let Some(i) = tree.individuals.get_mut(&h) {
+                    if !i.fams.contains(&fam_id) {
+                        i.fams.push(fam_id.clone());
+                    }
+                }
+            }
+            if !form.wife.trim().is_empty() {
+                let w = norm_xref(&form.wife);
+                if !tree.individuals.contains_key(&w) {
+                    return false;
+                }
+                fam.wife = Some(w.clone());
+                if let Some(i) = tree.individuals.get_mut(&w) {
+                    if !i.fams.contains(&fam_id) {
+                        i.fams.push(fam_id.clone());
+                    }
+                }
+            }
+            for rc in &form.remove_child {
+                let rc = norm_xref(rc);
+                fam.children.retain(|c| *c != rc);
+                if let Some(i) = tree.individuals.get_mut(&rc) {
+                    if i.famc.as_deref() == Some(fam_id.as_str()) {
+                        i.famc = None;
+                    }
+                }
+            }
+            if !form.add_child.trim().is_empty() {
+                let c = norm_xref(&form.add_child);
+                if !tree.individuals.contains_key(&c) || fam.children.contains(&c) {
+                    return false;
+                }
+                fam.children.push(c.clone());
+                if let Some(i) = tree.individuals.get_mut(&c) {
+                    i.famc = Some(fam_id.clone());
+                }
+            }
+            true
+        })
+        .await
+        .map_err(AppError::from)?;
+    let flash = ok.then(|| "Family saved and family_tree.ged updated.".to_string());
+    let tree = state.store.tree().await;
+    let Some(fam) = tree.fam(&fam_id) else {
+        return Err(AppError(StatusCode::NOT_FOUND, "family not found".into()));
+    };
+    let body = FamilyTpl {
+        session_role: session.role.as_str().to_string(),
+        fam: fam.clone(),
+        husband: fam.husband.as_deref().map(|i| ind_ref(&tree, i)),
+        wife: fam.wife.as_deref().map(|i| ind_ref(&tree, i)),
+        children: fam.children.iter().map(|c| ind_ref(&tree, c)).collect(),
+    }
+    .render()
+    .map_err(template_error)?;
+    Ok(Layout::render(&session, "FamilyRec", body, flash))
+}
+
+#[derive(serde::Deserialize)]
+struct NewFamilyForm {
+    husband: String,
+    wife: String,
+}
+
+async fn new_family(
+    State(state): State<AppState>,
+    ext: axum::http::Extensions,
+    Form(form): Form<NewFamilyForm>,
+) -> AppResult<Response> {
+    let session = ext_session(&ext)?;
+    require_edit(&session)?;
+    let h = norm_xref(&form.husband);
+    let w = norm_xref(&form.wife);
+    if h.is_empty() && w.is_empty() {
+        return Err(AppError(
+            StatusCode::BAD_REQUEST,
+            "need at least one spouse".into(),
+        ));
+    }
+    {
+        let tree = state.store.tree().await;
+        if !h.is_empty() && !tree.individuals.contains_key(&h) {
+            return Err(AppError(StatusCode::BAD_REQUEST, "unknown husband".into()));
+        }
+        if !w.is_empty() && !tree.individuals.contains_key(&w) {
+            return Err(AppError(StatusCode::BAD_REQUEST, "unknown wife".into()));
+        }
+    }
+    let fam_id = {
+        let tree = state.store.tree().await;
+        let mut n = 1u32;
+        loop {
+            let cand = format!("F{n}");
+            if !tree.families.contains_key(&cand) {
+                break cand;
+            }
+            n += 1;
+        }
+    };
+    let redirect_path = format!("/f/{fam_id}");
+    let ok = state
+        .store
+        .mutate(move |tree| {
+            let fam_id2 = &fam_id;
+            if tree.families.contains_key(fam_id2) {
+                return false;
+            }
+            if !h.is_empty() {
+                if let Some(i) = tree.individuals.get_mut(&h) {
+                    if !i.fams.contains(fam_id2) {
+                        i.fams.push(fam_id2.clone());
+                    }
+                }
+            }
+            if !w.is_empty() {
+                if let Some(i) = tree.individuals.get_mut(&w) {
+                    if !i.fams.contains(fam_id2) {
+                        i.fams.push(fam_id2.clone());
+                    }
+                }
+            }
+            let fam = FamilyRec {
+                id: fam_id2.clone(),
+                husband: if h.is_empty() { None } else { Some(h.clone()) },
+                wife: if w.is_empty() { None } else { Some(w.clone()) },
+                marriage_date: None,
+                marriage_place: None,
+                children: Vec::new(),
+            };
+            tree.families.insert(fam_id2.clone(), fam);
+            true
+        })
+        .await
+        .map_err(AppError::from)?;
+    if ok {
+        Ok(Redirect::to(&redirect_path).into_response())
+    } else {
+        Err(AppError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "could not create family".into(),
+        ))
+    }
+}
+
+// ---------------------------------------------------------------- password
+
+#[derive(serde::Deserialize)]
+struct PasswordForm {
+    current: String,
+    new: String,
+    confirm: String,
+}
+
+async fn password_page(ext: axum::http::Extensions) -> AppResult<Response> {
+    let session = ext_session(&ext)?;
+    let body = PasswordTpl {
+        forced: session.must_change_password,
+        error: None,
+    }
+    .render()
+    .map_err(template_error)?;
+    Ok(Layout::render(&session, "Change password", body, None))
+}
+
+async fn password_submit(
+    State(state): State<AppState>,
+    ext: axum::http::Extensions,
+    Form(form): Form<PasswordForm>,
+) -> AppResult<Response> {
+    let session = ext_session(&ext)?;
+    let render_err = |msg: String| -> AppResult<Response> {
+        let body = PasswordTpl {
+            forced: session.must_change_password,
+            error: Some(msg),
+        }
+        .render()
+        .map_err(template_error)?;
+        Ok(Layout::render(&session, "Change password", body, None))
+    };
+    if form.new.len() < 8 {
+        return render_err("New password must be at least 8 characters.".into());
+    }
+    if form.new != form.confirm {
+        return render_err("New passwords do not match.".into());
+    }
+    match state
+        .db
+        .authenticate(&session.username, &form.current)
+        .await
+    {
+        Ok(Some(_)) => {}
+        _ => return render_err("Current password is incorrect.".into()),
+    }
+    let was_forced = session.must_change_password;
+    state
+        .db
+        .set_password(session.user_id, &form.new, !was_forced)
+        .await?;
+    if was_forced {
+        // First-login password change: go straight to the main page.
+        Ok(Redirect::to("/").into_response())
+    } else {
+        render_err("Password updated.".into())
+    }
+}
+
+// ---------------------------------------------------------------- admin
+
+async fn admin_page(
+    State(state): State<AppState>,
+    ext: axum::http::Extensions,
+) -> AppResult<Response> {
+    let session = ext_session(&ext)?;
+    require_admin(&session)?;
+    let users = state.db.list_users().await?;
+    let tree = state.store.tree().await;
+    let people = all_people_refs(&tree);
+    let body = AdminTpl {
+        session: &session,
+        flash: None,
+        error: None,
+        users,
+        people,
+    }
+    .render()
+    .map_err(template_error)?;
+    Ok(Layout::render(&session, "Admin", body, None))
+}
+
+#[derive(serde::Deserialize)]
+struct CreateUserForm {
+    username: String,
+    password: String,
+    role: String,
+    #[serde(default)]
+    must_change: String,
+    #[serde(default)]
+    base_person: String,
+}
+
+async fn admin_create_user(
+    State(state): State<AppState>,
+    ext: axum::http::Extensions,
+    Form(form): Form<CreateUserForm>,
+) -> AppResult<Response> {
+    let session = ext_session(&ext)?;
+    require_admin(&session)?;
+    let render_page = |flash: Option<String>, error: Option<String>| async {
+        let users = state.db.list_users().await.unwrap_or_default();
+        let tree = state.store.tree().await;
+        let people = all_people_refs(&tree);
+        let body = AdminTpl {
+            session: &session,
+            flash,
+            error,
+            users,
+            people,
+        }
+        .render()
+        .map_err(template_error)?;
+        Ok(Layout::render(&session, "Admin", body, None))
+    };
+    let username = form.username.trim().to_string();
+    if username.is_empty()
+        || !username
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
+    {
+        return render_page(
+            None,
+            Some("Username must be alphanumeric (or _ - .).".into()),
+        )
+        .await;
+    }
+    if form.password.len() < 8 {
+        return render_page(None, Some("Password must be at least 8 characters.".into())).await;
+    }
+    let Some(role) = Role::parse(&form.role) else {
+        return render_page(None, Some("Invalid role.".into())).await;
+    };
+    let bp = form.base_person.trim().trim_matches('@').to_string();
+    if !bp.is_empty() {
+        let tree = state.store.tree().await;
+        if tree.ind(&bp).is_none() {
+            return render_page(None, Some("Unknown base person.".into())).await;
+        }
+    }
+    let created = state
+        .db
+        .create_user(
+            &username,
+            &form.password,
+            role,
+            form.must_change == "on",
+            if bp.is_empty() { None } else { Some(&bp) },
+        )
+        .await?;
+    if !created {
+        return render_page(None, Some(format!("User '{username}' already exists."))).await;
+    }
+    render_page(
+        Some(format!("Created user {username} ({}).", role.as_str())),
+        None,
+    )
+    .await
+}
+
+#[derive(serde::Deserialize)]
+struct DeleteUserForm {
+    id: i64,
+}
+
+async fn admin_delete_user(
+    State(state): State<AppState>,
+    ext: axum::http::Extensions,
+    Form(form): Form<DeleteUserForm>,
+) -> AppResult<Response> {
+    let session = ext_session(&ext)?;
+    require_admin(&session)?;
+    let (flash, error) = if form.id == session.user_id {
+        (
+            None,
+            Some("You cannot delete your own account.".to_string()),
+        )
+    } else {
+        let deleted = state.db.delete_user(form.id).await?;
+        if deleted {
+            (Some("User deleted.".into()), None)
+        } else {
+            (None, Some("No such user.".into()))
+        }
+    };
+    let users = state.db.list_users().await?;
+    let tree = state.store.tree().await;
+    let people = all_people_refs(&tree);
+    let body = AdminTpl {
+        session: &session,
+        flash,
+        error,
+        users,
+        people,
+    }
+    .render()
+    .map_err(template_error)?;
+    Ok(Layout::render(&session, "Admin", body, None))
+}
+
+// ---------------------------------------------------------------- tree data (for D3)
+
+/// Compute the current age from a GEDCOM birth date (best effort: first
+/// four-digit year in the string).
+fn age_from_birt(birt: &str) -> String {
+    let year = birt
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|p| p.parse::<i32>().ok())
+        .find(|y| (1000..=3000).contains(y));
+    match year {
+        Some(y) => {
+            let now = chrono::Utc::now()
+                .format("%Y")
+                .to_string()
+                .parse::<i32>()
+                .unwrap_or(y);
+            format!("{}", (now - y).max(0))
+        }
+        None => String::new(),
+    }
+}
+
+fn married_of(tree: &Tree, id: &str) -> bool {
+    tree.spouse_of.contains_key(id) && !tree.parent_families(id).is_empty()
+}
+
+fn birth_line(p: &Person) -> String {
+    match &p.birt_date {
+        Some(d) if !d.trim().is_empty() => format!("b. {d}"),
+        _ => String::new(),
+    }
+}
+
+/// One person card in the interactive tree.
+#[derive(serde::Serialize)]
+struct NodeJson {
+    id: String,
+    name: String,
+    sex: Option<char>,
+    birth: String,
+    age: String,
+    deceased: bool,
+    married: bool,
+    link: String,
+}
+
+fn node_json(tree: &Tree, id: &str) -> Option<NodeJson> {
+    let p = tree.ind(id)?;
+    Some(NodeJson {
+        id: p.id.clone(),
+        name: p.name(),
+        sex: p.sex,
+        birth: birth_line(p),
+        age: p
+            .birt_date
+            .as_deref()
+            .map(age_from_birt)
+            .unwrap_or_default(),
+        deceased: !p.is_alive(),
+        married: married_of(tree, id),
+        link: format!("/p/{}", p.id),
+    })
+}
+
+/// GET /tree/node/{id} — a couple block: the person, their spouses (one card
+/// per spouse family), and the children of that family. The client expands
+/// nodes lazily using this.
+#[derive(serde::Serialize)]
+struct NodeBlockJson {
+    root: NodeJson,
+    /// Spouse families of the root: each has the spouse card + the family's children.
+    spouse_families: Vec<SpouseFamilyJson>,
+    /// Families where the root is a child (max 2: father/mother side).
+    parent_families: Vec<ParentFamilyJson>,
+}
+
+#[derive(serde::Serialize)]
+struct SpouseFamilyJson {
+    fam: String,
+    spouse: Option<NodeJson>,
+    children: Vec<NodeJson>,
+}
+
+#[derive(serde::Serialize)]
+struct ParentFamilyJson {
+    fam: String,
+    father: Option<NodeJson>,
+    mother: Option<NodeJson>,
+    children: Vec<NodeJson>,
+}
+
+async fn tree_node(
+    State(state): State<AppState>,
+    ext: axum::http::Extensions,
+    Path(id): Path<String>,
+) -> AppResult<Response> {
+    let _session = ext_session(&ext)?;
+    let tree = state.store.tree().await;
+    let id = norm_xref(&id);
+    let Some(root) = node_json(&tree, &id) else {
+        return Err(AppError(StatusCode::NOT_FOUND, "person not found".into()));
+    };
+
+    let spouse_families: Vec<SpouseFamilyJson> = tree
+        .parent_families(&id)
+        .into_iter()
+        .map(|f| {
+            let spouse_id = f
+                .husband
+                .iter()
+                .chain(f.wife.iter())
+                .find(|s| s.as_str() != id.as_str())
+                .cloned();
+            SpouseFamilyJson {
+                fam: f.id.clone(),
+                spouse: spouse_id.as_deref().and_then(|s| node_json(&tree, s)),
+                children: f
+                    .children
+                    .iter()
+                    .filter_map(|c| node_json(&tree, c))
+                    .collect(),
+            }
+        })
+        .collect();
+
+    // Parent families of the root, each including the root's siblings.
+    let parent_families: Vec<ParentFamilyJson> = tree
+        .child_families(&id)
+        .into_iter()
+        .map(|f| ParentFamilyJson {
+            fam: f.id.clone(),
+            father: f.husband.as_deref().and_then(|h| node_json(&tree, h)),
+            mother: f.wife.as_deref().and_then(|w| node_json(&tree, w)),
+            children: f
+                .children
+                .iter()
+                .filter_map(|c| node_json(&tree, c))
+                .collect(),
+        })
+        .collect();
+
+    let block = NodeBlockJson {
+        root,
+        spouse_families,
+        parent_families,
+    };
+    Ok((
+        [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+        serde_json::to_string(&block)?,
+    )
+        .into_response())
+}
+
+// ---------------------------------------------------------------- full tree endpoint
+// Returns a map of person ID to its full NodeBlockJson, pre‑computed for the entire tree.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RelationshipKind {
+    ParentOf,
+    SpouseOf,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct GraphEdge<T> {
+    pub kind: RelationshipKind,
+    pub a: T,
+    pub b: T,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub family_id: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct TreeGraphJson<N, T> {
+    nodes: Vec<N>,
+    relationships: Vec<GraphEdge<T>>,
+}
+async fn tree_full(
+    State(state): State<AppState>,
+    ext: axum::http::Extensions,
+) -> AppResult<Response> {
+    let _session = ext_session(&ext)?;
+    let tree = state.store.tree().await;
+
+    let mut nodes = Vec::with_capacity(tree.individuals.len());
+    let mut relationships = Vec::new();
+    let mut seen_spouses: HashSet<(&str, &str, &str)> = HashSet::new();
+    let mut seen_parents: HashSet<(&str, &str, &str)> = HashSet::new();
+
+    for id in tree.individuals.keys() {
+        if let Some(node) = node_json(&tree, id) {
+            nodes.push(node);
+        }
+    }
+
+    // Assuming `tree.families` (or iterating `parent_families` per individual if
+    // your `GedcomTree` doesn't expose a direct families map).
+    for fam in tree.families.values() {
+        let parents: Vec<&str> = fam
+            .husband
+            .iter()
+            .chain(fam.wife.iter())
+            .map(String::as_str)
+            .collect();
+
+        // Spouse edges (undirected, canonicalized so A<->B is only emitted once).
+        if let (Some(h), Some(w)) = (fam.husband.as_deref(), fam.wife.as_deref()) {
+            let pair = if h <= w { (h, w) } else { (w, h) };
+            if seen_spouses.insert((pair.0, pair.1, fam.id.as_str())) {
+                relationships.push(GraphEdge {
+                    kind: RelationshipKind::SpouseOf,
+                    a: pair.0.to_string(),
+                    b: pair.1.to_string(),
+                    family_id: Some(fam.id.clone()),
+                });
+            }
+        }
+
+        // Parent -> child edges (directed, deduplicated).
+        for &parent in &parents {
+            for child in &fam.children {
+                let edge_key = (parent, child.as_str(), fam.id.as_str());
+                if seen_parents.insert(edge_key) {
+                    relationships.push(GraphEdge {
+                        kind: RelationshipKind::ParentOf,
+                        a: parent.to_string(),
+                        b: child.as_str().to_string(),
+                        family_id: Some(fam.id.clone()),
+                    });
+                }
+            }
+        }
+    }
+
+    let payload = TreeGraphJson {
+        nodes,
+        relationships,
+    };
+
+    Ok((
+        [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+        serde_json::to_string(&payload)?,
+    )
+        .into_response())
+}
+
+// ---------------------------------------------------------------- search (for base-person pickers)
+
+/// GET /api/people?q=... — lightweight JSON list for searchable dropdowns.
+async fn api_people(
+    State(state): State<AppState>,
+    ext: axum::http::Extensions,
+    Query(q): Query<HashMap<String, String>>,
+) -> AppResult<Response> {
+    let _session = ext_session(&ext)?;
+    let term = q.get("q").cloned().unwrap_or_default().to_lowercase();
+    let tree = state.store.tree().await;
+    let mut out: Vec<(String, String)> = tree
+        .individuals
+        .values()
+        .map(|p| (p.id.clone(), p.name()))
+        .filter(|(_, name)| term.is_empty() || name.to_lowercase().contains(&term))
+        .collect();
+    out.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+    out.truncate(50);
+    Ok((
+        [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+        serde_json::to_string(&out)?,
+    )
+        .into_response())
+}
+
+fn all_people_refs(tree: &Tree) -> Vec<IndRef> {
+    let mut v: Vec<IndRef> = tree
+        .individuals
+        .values()
+        .map(|p| IndRef {
+            id: p.id.clone(),
+            name: p.name(),
+            detail: p.birt_date.clone().unwrap_or_default(),
+        })
+        .collect();
+    v.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    v
+}
+
+// ---------------------------------------------------------------- settings
+
+#[derive(Template)]
+#[template(path = "settings.html")]
+struct SettingsTpl {
+    forced: bool,
+    error: Option<String>,
+    info: Option<String>,
+    base_person: Option<String>,
+    base_person_name: Option<String>,
+    people: Vec<IndRef>,
+}
+
+async fn settings_page(
+    State(state): State<AppState>,
+    ext: axum::http::Extensions,
+) -> AppResult<Response> {
+    let session = ext_session(&ext)?;
+    let tree = state.store.tree().await;
+    let base = state.db.base_person(session.user_id).await?;
+    let base_person_name = base
+        .as_deref()
+        .and_then(|b| tree.ind(b.trim().trim_matches('@')).map(|p| p.name()));
+    let mut people: Vec<IndRef> = tree
+        .individuals
+        .values()
+        .map(|p| IndRef {
+            id: p.id.clone(),
+            name: p.name(),
+            detail: p.birt_date.clone().unwrap_or_default(),
+        })
+        .collect();
+    people.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    let body = SettingsTpl {
+        forced: session.must_change_password,
+        error: None,
+        info: None,
+        base_person: base,
+        base_person_name,
+        people,
+    }
+    .render()
+    .map_err(template_error)?;
+    Ok(Layout::render(&session, "Settings", body, None))
+}
+
+#[derive(serde::Deserialize)]
+struct SettingsForm {
+    #[serde(default)]
+    current: String,
+    #[serde(default)]
+    new: String,
+    #[serde(default)]
+    confirm: String,
+    #[serde(default)]
+    base_person: String,
+    /// Present only on the normal settings page; absent during the forced
+    /// first-login flow so the base person is left untouched.
+    #[serde(default)]
+    save_base: String,
+}
+
+async fn settings_submit(
+    State(state): State<AppState>,
+    ext: axum::http::Extensions,
+    Form(form): Form<SettingsForm>,
+) -> AppResult<Response> {
+    let session = ext_session(&ext)?;
+    let tree = state.store.tree().await;
+
+    let render_page = |error: Option<String>, info: Option<String>| async {
+        let mut people: Vec<IndRef> = tree
+            .individuals
+            .values()
+            .map(|p| IndRef {
+                id: p.id.clone(),
+                name: p.name(),
+                detail: p.birt_date.clone().unwrap_or_default(),
+            })
+            .collect();
+        people.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        let base = state.db.base_person(session.user_id).await.ok().flatten();
+        let base_person_name = base
+            .as_deref()
+            .and_then(|b| tree.ind(b.trim().trim_matches('@')).map(|p| p.name()));
+        let body = SettingsTpl {
+            forced: session.must_change_password,
+            error,
+            info,
+            base_person: base,
+            base_person_name,
+            people,
+        }
+        .render()
+        .map_err(template_error)?;
+        Ok(Layout::render(&session, "Settings", body, None))
+    };
+
+    let was_forced = session.must_change_password;
+
+    // --- base person change (skipped entirely during the forced flow) ---
+    if !was_forced && form.save_base == "1" {
+        let bp = form.base_person.trim().trim_matches('@').to_string();
+        if !bp.is_empty() && tree.ind(&bp).is_none() {
+            return render_page(Some("Unknown base person.".into()), None).await;
+        }
+        state
+            .db
+            .set_base_person(
+                session.user_id,
+                if bp.is_empty() { None } else { Some(&bp) },
+            )
+            .await?;
+    }
+
+    // --- password change (optional section) ---
+    let wants_pw = !form.new.is_empty() || !form.confirm.is_empty();
+    if wants_pw {
+        if form.new.len() < 8 {
+            return render_page(
+                Some("New password must be at least 8 characters.".into()),
+                Some("Base person saved.".into()),
+            )
+            .await;
+        }
+        if form.new != form.confirm {
+            return render_page(
+                Some("New passwords do not match.".into()),
+                Some("Base person saved.".into()),
+            )
+            .await;
+        }
+        // During the forced first-login flow the current password is the one
+        // just used to log in, so it is not asked for again.
+        if !was_forced {
+            match state
+                .db
+                .authenticate(&session.username, &form.current)
+                .await
+            {
+                Ok(Some(_)) => {}
+                _ => return render_page(Some("Current password is incorrect.".into()), None).await,
+            }
+        }
+        state
+            .db
+            .set_password(session.user_id, &form.new, !was_forced)
+            .await?;
+        if was_forced {
+            // First-login flow: land on the main page.
+            return Ok(Redirect::to("/").into_response());
+        }
+        return render_page(None, Some("Password saved.".into())).await;
+    }
+
+    if was_forced {
+        // Forced flow submitted without a password: nudge, don't proceed.
+        return render_page(
+            Some("Choose a new password before continuing.".into()),
+            None,
+        )
+        .await;
+    }
+
+    render_page(None, Some("Base person saved.".into())).await
+}
+
+// ---------------------------------------------------------------- static assets
+
+async fn serve_static(Path(file): Path<String>) -> Response {
+    // Only serve known asset types from the static dir; no traversal.
+    let (body, mime): (&'static [u8], &'static str) = match file.as_str() {
+        "style.css" => (
+            include_bytes!("../static/style.css"),
+            "text/css; charset=utf-8",
+        ),
+        "app.js" => (
+            include_bytes!("../static/app.js"),
+            "application/javascript; charset=utf-8",
+        ),
+        "tree.js" => (
+            include_bytes!("../static/tree.js"),
+            "application/javascript; charset=utf-8",
+        ),
+        "favicon.ico" => (include_bytes!("../static/favicon.ico"), "image/x-icon"),
+        _ => return (StatusCode::NOT_FOUND, "not found").into_response(),
+    };
+    ([(header::CONTENT_TYPE, mime)], body).into_response()
+}
+
+// ---------------------------------------------------------------- main
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt().init();
+    dotenvy::dotenv().ok();
+
+    let data_folder =
+        std::path::PathBuf::from(std::env::var("DATA_FOLDER").unwrap_or_else(|_| "./data".into()));
+    if !data_folder.exists() {
+        std::fs::create_dir_all(&data_folder)?;
+    }
+    let db_name = std::env::var("DB_NAME").unwrap_or_else(|_| "family_tree.db".into());
+    let db_path = data_folder.join(&db_name);
+    let ged_name = std::env::var("GED_NAME").unwrap_or_else(|_| "family_tree.ged".into());
+    let ged_path = data_folder.join(&ged_name);
+
+    let db = Db::connect(&db_path.to_string_lossy().as_ref()).await?;
+
+    let store = Store::load(ged_path.to_string_lossy().as_ref()).await?;
+    let state = AppState { db, store };
+
+    let protected = Router::new()
+        .route("/", get(index))
+        .route("/p/new", get(new_person_form).post(add_person))
+        .route("/p/{id}", get(person))
+        .route(
+            "/p/{id}/edit",
+            get(edit_person_page).post(edit_person_submit),
+        )
+        .route("/f/{id}", get(family))
+        .route(
+            "/f/{id}/edit",
+            get(edit_family_page).post(edit_family_submit),
+        )
+        .route("/f/new", post(new_family))
+        .route(
+            "/account/password",
+            get(password_page).post(password_submit),
+        )
+        .route("/roots", get(roots))
+        .route(
+            "/account/settings",
+            get(settings_page).post(settings_submit),
+        )
+        .route("/tree/node/{id}", get(tree_node))
+        .route("/tree/full", get(tree_full))
+        .route("/api/people", get(api_people))
+        .route("/admin", get(admin_page))
+        .route("/admin/users", post(admin_create_user))
+        .route("/admin/users/delete", post(admin_delete_user))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth_middleware,
+        ))
+        .with_state(state.clone());
+
+    let app = Router::new()
+        .route("/login", get(login_page).post(login_submit))
+        .route("/logout", get(logout))
+        .merge(protected)
+        .route("/static/{*file}", get(serve_static))
+        .fallback(|| async { (StatusCode::NOT_FOUND, "not found") })
+        .with_state(state);
+
+    let port: u16 = std::env::var("PORT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(8088);
+    let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}")).await?;
+    tracing::info!("listening on http://0.0.0.0:{port}");
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async {
+            tokio::signal::ctrl_c().await.ok();
+        })
+        .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn person(id: &str) -> Person {
+        Person {
+            id: id.into(),
+            given: id.into(),
+            surname: String::new(),
+            sex: None,
+            birt_date: None,
+            birt_place: None,
+            death_date: None,
+            death_place: None,
+            famc: None,
+            fams: Vec::new(),
+            note: None,
+        }
+    }
+
+    fn family(id: &str, husband: &str, wife: &str, children: &[&str]) -> FamilyRec {
+        FamilyRec {
+            id: id.into(),
+            husband: Some(husband.into()),
+            wife: Some(wife.into()),
+            marriage_date: None,
+            marriage_place: None,
+            children: children.iter().map(|id| (*id).into()).collect(),
+        }
+    }
+
+    #[test]
+    fn descendant_ids_includes_recursive_marriages() {
+        let mut tree = Tree::default();
+        for id in ["I1", "I2", "I3", "I4", "I5"] {
+            tree.individuals.insert(id.into(), person(id));
+        }
+        for fam in [
+            family("F1", "I1", "I2", &["I3"]),
+            family("F2", "I3", "I4", &["I5"]),
+        ] {
+            tree.families.insert(fam.id.clone(), fam);
+        }
+        gedcom::reindex(&mut tree);
+
+        let members = descendant_ids(&tree, tree.fam("F1").unwrap());
+        assert_eq!(
+            members,
+            HashSet::from([
+                "I1".into(),
+                "I2".into(),
+                "I3".into(),
+                "I4".into(),
+                "I5".into()
+            ])
+        );
+    }
+}

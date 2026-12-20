@@ -1,0 +1,21 @@
+<div class="row justify-content-center">
+  <div class="col-md-5 col-lg-4">
+    <div class="card mt-5">
+      <div class="card-body">
+        <h1 class="h4 card-title">Sign in</h1>
+        {% match error %}{% when Some with (e) %}<div class="alert alert-danger">{{ e }}</div>{% when None %}{% endmatch %}
+        <form method="post" action="/login">
+          <div class="mb-3">
+            <label class="form-label" for="username">Username</label>
+            <input class="form-control" id="username" name="username" value="{{ username }}" required autofocus>
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="password">Password</label>
+            <input class="form-control" id="password" name="password" type="password" required>
+          </div>
+          <button class="btn btn-primary w-100" type="submit">Log in</button>
+        </form>
+      </div>
+    </div>
+  </div>
+</div>

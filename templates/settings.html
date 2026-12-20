@@ -1,0 +1,50 @@
+<div class="card p-4 mb-3">
+  <h1 class="h5 mb-3">Settings</h1>
+  {% if forced %}<div class="alert alert-warning mb-0">You must choose a new password to continue.</div>{% endif %}
+  {% match error %}{% when Some with (e) %}<div class="alert alert-danger mb-0">{{ e }}</div>{% when None %}{% endmatch %}
+  {% match info %}{% when Some with (i) %}<div class="alert alert-success mb-0">{{ i }}</div>{% when None %}{% endmatch %}
+</div>
+
+<form method="post" action="/account/settings" class="card p-4">
+  <h2 class="h6">Change password</h2>
+  <div class="row g-3">
+    {% if !forced %}
+    <div class="col-md-4">
+      <label class="form-label" for="current">Current password</label>
+      <input class="form-control" id="current" name="current" type="password" autocomplete="current-password">
+    </div>
+    {% endif %}
+    <div class="col-md-4">
+      <label class="form-label" for="new">New password</label>
+      <input class="form-control" id="new" name="new" type="password" minlength="8" autocomplete="new-password" {% if forced %}required{% endif %}>
+      <div class="form-text">At least 8 characters.</div>
+    </div>
+    <div class="col-md-4">
+      <label class="form-label" for="confirm">Confirm new password</label>
+      <input class="form-control" id="confirm" name="confirm" type="password" minlength="8" autocomplete="new-password">
+    </div>
+  </div>
+
+  {% if !forced %}
+  <hr class="my-4">
+  <h2 class="h6">Base person</h2>
+  <p class="text-body-secondary small">The tree on the main page is drawn as descendants of this person.</p>
+  <div class="row g-3 align-items-end">
+    <div class="col-md-6">
+      <label class="form-label" for="base_person">Base person</label>
+      <select class="selectpicker w-100" id="base_person" name="base_person" data-live-search="true" data-width="100%" title="— search by name… —">
+        {% for p in people %}
+        <option value="{{ p.id }}" data-tokens="{{ p.name }}{% if !p.detail.is_empty() %} {{ p.detail }}{% endif %}" {% if base_person.as_deref() == Some(p.id.as_str()) %}selected{% endif %}>{{ p.name }}{% if !p.detail.is_empty() %} (b. {{ p.detail }}){% endif %}</option>
+        {% endfor %}
+      </select>
+      {% match base_person_name %}
+      {% when Some with (n) %}<div class="form-text">Current: <strong>{{ n }}</strong></div>
+      {% when None %}<div class="form-text">None set.</div>
+      {% endmatch %}
+    </div>
+  </div>
+  <input type="hidden" name="save_base" value="1">
+  {% endif %}
+
+  <button class="btn btn-primary mt-4" type="submit">Save</button>
+</form>

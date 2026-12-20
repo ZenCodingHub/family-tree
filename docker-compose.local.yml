@@ -1,0 +1,11 @@
+services:
+  app:
+    build: .
+    user: "65532:65532"
+    ports:
+      - "8088:8088"
+    volumes:
+      - app_data:/app/data
+
+volumes:
+  app_data:

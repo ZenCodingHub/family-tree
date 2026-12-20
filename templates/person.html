@@ -1,0 +1,53 @@
+<div class="card p-4">
+  <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
+    <div>
+      <h1 class="h4 mb-1">{{ ind.name() }}
+        {% if !ind.is_alive() %}<span class="badge text-bg-secondary align-middle">deceased</span>{% endif %}
+      </h1>
+      <div class="text-body-secondary small">{{ ind.sex_label() }}{% if !ind.birt_date.is_none() %} · born {{ ind.birt_date.as_deref().unwrap_or("") }}{% endif %}</div>
+    </div>
+    {% if session_role == "admin" || session_role == "editor" %}
+    <a class="btn btn-sm btn-outline-primary text-decoration-none" href="/p/{{ ind.id }}/edit">✏️ Edit</a>
+    {% endif %}
+  </div>
+
+  <hr>
+  <div class="row g-4">
+    <div class="col-md-6">
+      <h2 class="h6 text-body-secondary">Details</h2>
+      <dl class="row mb-0">
+        <dt class="col-4 fw-normal text-body-secondary">Born</dt>
+        <dd class="col-8">{{ ind.birt_date.as_deref().unwrap_or("—") }}{% match ind.birt_place %}{% when Some with (p) %} · {{ p }}{% when None %}{% endmatch %}</dd>
+        {% if let Some(d) = ind.death_date %}
+        <dt class="col-4 fw-normal text-body-secondary">Died</dt>
+        <dd class="col-8">{{ d }}{% match ind.death_place %}{% when Some with (p) %} · {{ p }}{% when None %}{% endmatch %}</dd>
+        {% endif %}
+        {% if let Some(n) = ind.note %}
+        <dt class="col-4 fw-normal text-body-secondary">Note</dt>
+        <dd class="col-8">{{ n }}</dd>
+        {% endif %}
+      </dl>
+    </div>
+    <div class="col-md-6">
+      <h2 class="h6 text-body-secondary">Family</h2>
+      <ul class="list-unstyled mb-0 d-flex flex-column gap-1">
+        {% if let Some(f) = father %}
+        <li><span class="text-body-secondary">Father:</span> <a href="/p/{{ f.id }}">{{ f.name }}</a></li>
+        {% endif %}
+        {% if let Some(m) = mother %}
+        <li><span class="text-body-secondary">Mother:</span> <a href="/p/{{ m.id }}">{{ m.name }}</a></li>
+        {% endif %}
+        {% if father.is_none() && mother.is_none() %}<li class="text-body-secondary">No parents in this tree.</li>{% endif %}
+        {% for s in spouse_names %}
+        <li><span class="text-body-secondary">Spouse:</span> <a href="/p/{{ s.id }}">{{ s.name }}</a></li>
+        {% endfor %}
+        {% for s in sibling_names %}
+        <li><span class="text-body-secondary">Sibling:</span> <a href="/p/{{ s.id }}">{{ s.name }}</a></li>
+        {% endfor %}
+        {% for c in child_names %}
+        <li><span class="text-body-secondary">Child:</span> <a href="/p/{{ c.id }}">{{ c.name }}</a></li>
+        {% endfor %}
+      </ul>
+    </div>
+  </div>
+</div>

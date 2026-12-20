@@ -1,0 +1,7 @@
+/target
+family_tree.*
+docker-compose.*
+scripts/
+.env
+local/
+docker_local/

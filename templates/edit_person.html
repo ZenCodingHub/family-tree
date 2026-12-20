@@ -1,0 +1,115 @@
+<form method="post" action="{% if ind.id.is_empty() %}/p/new{% else %}/p/{{ ind.id }}/edit{% endif %}" class="card p-4">
+  <h1 class="h5 mb-3">{% if ind.id.is_empty() %}Add person{% else %}Edit {{ ind.name() }}{% endif %}</h1>
+  {% match error %}{% when Some with (e) %}<div class="alert alert-danger">{{ e }}</div>{% when None %}{% endmatch %}
+
+  <div class="row g-3">
+    <div class="col-md-6">
+      <label class="form-label" for="given">Given name</label>
+      <input class="form-control" id="given" name="given" value="{{ ind.given }}" {% if ind.id.is_empty() %}required{%
+        endif %}>
+    </div>
+    <div class="col-md-6">
+      <label class="form-label" for="surname">Surname</label>
+      <input class="form-control" id="surname" name="surname" value="{{ ind.surname }}">
+    </div>
+
+    <div class="col-md-4">
+      <label class="form-label" for="sex">Sex</label>
+      <select class="form-select" id="sex" name="sex">
+        <option value="">Unknown</option>
+        <option value="M" {% if ind.sex==Some('M') %}selected{% endif %}>Male</option>
+        <option value="F" {% if ind.sex==Some('F') %}selected{% endif %}>Female</option>
+        <option value="X" {% if ind.sex==Some('X') %}selected{% endif %}>Non-binary</option>
+      </select>
+    </div>
+    <div class="col-md-4">
+      <label class="form-label" for="birt_year">Birth year</label>
+      <input class="form-control" id="birt_year" name="birt_year" type="number" min="1" max="2100"
+        value="{{ ind.birt_year_input() }}">
+    </div>
+    <div class="col-md-4">
+      <label class="form-label" for="birt_note">Birth date / note</label>
+      <input class="form-control" id="birt_note" name="birt_note" placeholder="e.g. 12 Jun or about"
+        value="{{ ind.birt_note_input() }}">
+    </div>
+
+    <div class="col-md-4">
+      <label class="form-label" for="death_year">Death year</label>
+      <input class="form-control" id="death_year" name="death_year" type="number" min="1" max="2100"
+        value="{{ ind.death_year_input() }}">
+    </div>
+    <div class="col-md-4">
+      <label class="form-label" for="death_note">Death date / note</label>
+      <input class="form-control" id="death_note" name="death_note" value="{{ ind.death_note_input() }}">
+    </div>
+    <div class="col-md-4">
+      <label class="form-label" for="note">Note</label>
+      <input class="form-control" id="note" name="note" value="{{ ind.note.as_deref().unwrap_or("") }}">
+    </div>
+  </div>
+
+  <hr class="my-4">
+  <h2 class="h6">Relationships <span class="text-body-secondary fw-normal">(searchable — pick a person)</span></h2>
+  <div class="row g-3">
+    <div class="col-md-4">
+      <label class="form-label" for="parent_father">Father</label>
+      <select class="selectpicker" id="parent_father" name="parent_father" data-live-search="true" data-width="100%"
+        title="— none —">
+        {% for p in people %}<option value="{{ p.id }}"
+          data-tokens="{{ p.name }}{% if !p.detail.is_empty() %} {{ p.detail }}{% endif %}" {% if parent_father_id==p.id
+          %}selected{% endif %}>{{ p.name }}{% if !p.detail.is_empty() %} (b. {{ p.detail }}){% endif %}</option>{%
+        endfor %}
+      </select>
+      {% match parent_father_name %}{% when Some with (n) %}<div class="form-text">Current: {{ n }}</div>{% when None
+      %}{% endmatch %}
+    </div>
+    <div class="col-md-4">
+      <label class="form-label" for="parent_mother">Mother</label>
+      <select class="selectpicker" id="parent_mother" name="parent_mother" data-live-search="true" data-width="100%"
+        title="— none —">
+        {% for p in people %}<option value="{{ p.id }}"
+          data-tokens="{{ p.name }}{% if !p.detail.is_empty() %} {{ p.detail }}{% endif %}" {% if parent_mother_id==p.id
+          %}selected{% endif %}>{{ p.name }}{% if !p.detail.is_empty() %} (b. {{ p.detail }}){% endif %}</option>{%
+        endfor %}
+      </select>
+      {% match parent_mother_name %}{% when Some with (n) %}<div class="form-text">Current: {{ n }}</div>{% when None
+      %}{% endmatch %}
+    </div>
+    <div class="col-md-4">
+      <label class="form-label" for="spouse">Spouse</label>
+      <select class="selectpicker" id="spouse" name="spouse" data-live-search="true" data-width="100%" title="— none —">
+        {% for p in people %}<option value="{{ p.id }}"
+          data-tokens="{{ p.name }}{% if !p.detail.is_empty() %} {{ p.detail }}{% endif %}" {% if spouse_id==p.id
+          %}selected{% endif %}>{{ p.name }}{% if !p.detail.is_empty() %} (b. {{ p.detail }}){% endif %}</option>{%
+        endfor %}
+      </select>
+      {% match spouse_name %}{% when Some with (n) %}<div class="form-text">Current: {{ n }}</div>{% when None %}{%
+      endmatch %}
+    </div>
+
+    <div class="col-md-4">
+      <label class="form-label" for="add_child">Child</label>
+      <select class="selectpicker" id="add_child" data-live-search="true" data-width="100%"
+        multiple data-join-to="add_child" title="— none —">
+        {% for p in people %}<option value="{{ p.id }}"
+          data-tokens="{{ p.name }}{% if !p.detail.is_empty() %} {{ p.detail }}{% endif %}" {% if self.is_child(&p.id) %}selected{% endif %}>{{ p.name }}{% if !p.detail.is_empty() %} (b. {{ p.detail }}){% endif %}</option>{%
+        endfor %}
+      </select>
+      <div class="form-text">Pick one or more children — each gets a family with this person as parent.</div>
+    </div>
+    <div class="col-md-12">
+      <div class="form-text">
+        Choosing a father and/or mother puts the person in a new parents-family.
+        Choosing a spouse creates a marriage family.
+        Choosing a child creates a family with this person as the parent.
+      </div>
+    </div>
+  </div>
+
+  <div class="mt-4 d-flex gap-2">
+    <button class="btn btn-primary" type="submit">{% if ind.id.is_empty() %}Add person{% else %}Save changes{% endif
+      %}</button>
+    <a class="btn btn-outline-secondary"
+      href="{% if ind.id.is_empty() %}/{% else %}/p/{{ ind.id }}{% endif %}">Cancel</a>
+  </div>
+</form>

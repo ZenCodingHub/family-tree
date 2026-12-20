@@ -1,0 +1,38 @@
+<nav class="navbar navbar-expand-md bg-body-tertiary border-bottom">
+  <div class="container-fluid">
+    <a class="navbar-brand text-decoration-none" href="/">🌳 Family Tree</a>
+    <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#mainNav"
+      aria-controls="mainNav" aria-expanded="false" aria-label="Toggle navigation">
+      <span class="navbar-toggler-icon"></span>
+    </button>
+    <div class="collapse navbar-collapse" id="mainNav">
+      {% if signed_in && !must_change %}
+      <ul class="navbar-nav me-auto gap-lg-2">
+        <li class="nav-item"><a class="nav-link" href="/">Tree</a></li>
+        <li class="nav-item"><a class="nav-link" href="/roots">Root families</a></li>
+        {% if role == "admin" || role == "editor" %}
+        <li class="nav-item"><a class="nav-link" href="/p/new">Add person</a></li>
+        {% endif %}
+        {% if role == "admin" %}
+        <li class="nav-item"><a class="nav-link" href="/admin">Admin</a></li>
+        {% endif %}
+      </ul>
+      {% endif %}
+      <div class="d-flex align-items-center gap-2 ms-md-auto flex-wrap mt-2 mt-md-0">
+        {% if signed_in %}
+        <span class="badge text-body-secondary fw-normal">{{ username }} · {{ role }}</span>
+        <a class="btn btn-sm btn-outline-secondary" href="/account/settings">Settings</a>
+        {% if !must_change %}<a class="btn btn-sm btn-outline-secondary" href="/logout">Log out</a>{% endif %}
+        {% endif %}
+        <div class="btn-group btn-group-sm" role="group" aria-label="Theme">
+          <input type="radio" class="btn-check" name="theme" id="themeLight" value="light">
+          <label class="btn btn-outline-secondary" for="themeLight" title="Light theme">☀️</label>
+          <input type="radio" class="btn-check" name="theme" id="themeDark" value="dark">
+          <label class="btn btn-outline-secondary" for="themeDark" title="Dark theme">🌙</label>
+          <input type="radio" class="btn-check" name="theme" id="themeAuto" value="auto">
+          <label class="btn btn-outline-secondary" for="themeAuto" title="Follow system">⚙️</label>
+        </div>
+      </div>
+    </div>
+  </div>
+</nav>

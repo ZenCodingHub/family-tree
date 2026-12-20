@@ -1,0 +1,23 @@
+<div class="card p-3 mt-3">
+  <h2 class="h6">Root families</h2>
+  <div class="table-responsive">
+    <table class="table table-sm align-middle mb-0">
+      <thead>
+        <tr>
+          <th>Couple</th>
+          <th>Members</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in roots %}
+        <tr>
+          <td>{{ r.title }}</td>
+          <td>{{ r.member_count }}</td>
+          <td class="text-end"><a href="/f/{{ r.family_id }}">view family</a></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
