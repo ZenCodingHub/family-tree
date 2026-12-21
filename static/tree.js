@@ -148,6 +148,10 @@ document.addEventListener("DOMContentLoaded", async () => {
   let visibleIds = new Set([starterId]);
   let currentSidebarId = null;
   let hoveredPersonId = null;
+  // Person whose connector glow stays on after the pointer leaves (selected by
+  // clicking their card). Cleared when another card is selected or the sidebar
+  // is closed; re-applied after every re-render.
+  let pinnedGlowId = null;
 
   // Populate Starter ID dropdown (bootstrap-select live search is initialized
   // on DOMContentLoaded by app.js, after these options are added).
@@ -201,7 +205,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   function applyHoverGlow(personId) {
     hoveredPersonId = personId;
-    const lines = lineGroup.selectAll("line.connector-line");
+    const lines = lineGroup.selectAll(".connector-line");
 
     if (!personId) {
       lines
@@ -307,28 +311,40 @@ document.addEventListener("DOMContentLoaded", async () => {
     genMap.set(starterId, 0);
     const queue = [starterId];
 
+    // Expand parents FIRST (LIFO order). With BFS alone, a child reached via
+    // an unrelated branch could claim its generation before its own parent is
+    // placed, dragging whole sibling sets off their family's row. Processing
+    // parents first anchors every child directly under its parents' family.
     while (queue.length) {
       const cur = queue.shift();
       const g = genMap.get(cur);
 
-      (parentsMap.get(cur) || []).forEach((p) => {
-        if (visibleIds.has(p) && !genMap.has(p)) {
-          genMap.set(p, g - 1);
-          queue.push(p);
-        }
-      });
-      (spousesMap.get(cur) || []).forEach((s) => {
-        if (visibleIds.has(s) && !genMap.has(s)) {
-          genMap.set(s, g);
-          queue.push(s);
-        }
-      });
-      (childrenMap.get(cur) || []).forEach((c) => {
-        if (visibleIds.has(c) && !genMap.has(c)) {
-          genMap.set(c, g + 1);
-          queue.push(c);
-        }
-      });
+      const takeParents = () =>
+        (parentsMap.get(cur) || []).forEach((p) => {
+          if (visibleIds.has(p) && !genMap.has(p)) {
+            genMap.set(p, g - 1);
+            queue.unshift(p);
+          }
+        });
+      const takeSpouses = () =>
+        (spousesMap.get(cur) || []).forEach((s) => {
+          if (visibleIds.has(s) && !genMap.has(s)) {
+            genMap.set(s, g);
+            queue.unshift(s);
+          }
+        });
+      const takeChildren = () =>
+        (childrenMap.get(cur) || []).forEach((c) => {
+          if (visibleIds.has(c) && !genMap.has(c)) {
+            genMap.set(c, g + 1);
+            queue.push(c);
+          }
+        });
+
+      // Order matters: ancestors/spouses claim slots before descendants.
+      takeParents();
+      takeSpouses();
+      takeChildren();
     }
 
     visibleIds.forEach((id) => {
@@ -536,6 +552,22 @@ document.addEventListener("DOMContentLoaded", async () => {
         .push({ famKey, parentIds, childIds, pPositions, cPositions });
     });
 
+    // drawPath helper: SVG path element reusing the connector styling/hover attrs
+    function drawPath(d, strokeWidth, color, meta) {
+      lineGroup
+        .append("path")
+        .attr("class", "connector-line")
+        .attr("d", d)
+        .attr("fill", "none")
+        .attr("stroke", color)
+        .attr("stroke-width", strokeWidth)
+        .attr("stroke-linecap", "round")
+        .attr("data-kind", meta.kind)
+        .attr("data-parents", (meta.parents || []).join(","))
+        .attr("data-children", (meta.children || []).join(","))
+        .attr("data-spouses", (meta.spouses || []).join(","));
+    }
+
     rowBuckets.forEach((groups) => {
       groups.sort(
         (a, b) =>
@@ -560,36 +592,43 @@ document.addEventListener("DOMContentLoaded", async () => {
         const gapSpan = Math.max(24, cTopY - pBottomY);
         const busY = pBottomY + ((idx + 1) / (count + 1)) * gapSpan;
 
-        const meta = {
+        // Shared trunk from the parent pair down to this family's bus level.
+        const trunkMeta = {
           kind: "parent-bus",
           parents: g.parentIds,
           children: g.childIds,
         };
-        drawLine(pCenterX, pStartY, pCenterX, busY, 2, LINE_COLOR, meta);
+        drawLine(pCenterX, pStartY, pCenterX, busY, 2, LINE_COLOR, trunkMeta);
 
-        const childCenters = g.cPositions.map((c) => c.x + CARD_W / 2);
-        const minBusX = Math.min(pCenterX, ...childCenters);
-        const maxBusX = Math.max(pCenterX, ...childCenters);
-
-        if (maxBusX > minBusX) {
-          drawLine(minBusX, busY, maxBusX, busY, 2, LINE_COLOR, meta);
-        }
-
-        g.cPositions.forEach((c, cIdx) => {
+        // Per-child connectors: each child gets ONE dedicated elbow running
+        // down from the bus level, bending horizontally toward its card, then
+        // meeting the card's top edge. Every segment belongs to exactly one
+        // child, so the hover glow traces precisely that child's link instead
+        // of sweeping horizontally through all of them. Siblings get slightly
+        // staggered bend heights so their horizontals never stack on one line.
+        const sortedIdx = g.cPositions
+          .map((c, i) => ({ c, i }))
+          .sort((a, b) => a.c.x - b.c.x);
+        sortedIdx.forEach(({ c, i }, rank) => {
+          const cx = c.x + CARD_W / 2;
           const childMeta = {
             kind: "parent-bus",
             parents: g.parentIds,
-            children: [g.childIds[cIdx]],
+            children: [g.childIds[i]],
           };
-          drawLine(
-            c.x + CARD_W / 2,
-            busY,
-            c.x + CARD_W / 2,
-            c.y,
-            2,
-            LINE_COLOR,
-            childMeta,
-          );
+          if (Math.abs(cx - pCenterX) < 2) {
+            // Child sits directly under the trunk: plain vertical drop.
+            drawLine(cx, busY, cx, c.y, 2, LINE_COLOR, childMeta);
+          } else {
+            const room = Math.max(10, c.y - busY);
+            const bendY = busY + Math.min(room * 0.55, 18 + rank * 7);
+            drawPath(
+              `M ${pCenterX} ${busY} L ${cx} ${bendY} L ${cx} ${c.y}`,
+              2,
+              LINE_COLOR,
+              childMeta,
+            );
+          }
         });
       });
     });
@@ -606,9 +645,12 @@ document.addEventListener("DOMContentLoaded", async () => {
       .attr("data-id", (d) => d.id)
       .attr("transform", (d) => `translate(${d.x}, ${d.y})`)
       .on("mouseenter", (event, d) => applyHoverGlow(d.id))
-      .on("mouseleave", () => applyHoverGlow(null))
+      .on("mouseleave", () => applyHoverGlow(pinnedGlowId))
       .on("click", (event, d) => {
         event.stopPropagation();
+        // Clicking a card pins its connector glow so it survives the mouseout.
+        pinnedGlowId = d.id;
+        applyHoverGlow(d.id);
         openProfile(d.id);
       });
 
@@ -734,7 +776,13 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (shouldFit) {
       fitToScreen(true);
     }
-    if (hoveredPersonId) applyHoverGlow(hoveredPersonId);
+    // Re-apply the glow after rebuilding SVG classes: prefer whatever is being
+    // hovered, else fall back to the pinned selection so it persists across renders.
+    if (hoveredPersonId) {
+      applyHoverGlow(hoveredPersonId);
+    } else if (pinnedGlowId) {
+      applyHoverGlow(pinnedGlowId);
+    }
   }
 
   function fitToScreen(animate = true) {
@@ -1015,6 +1063,10 @@ document.addEventListener("DOMContentLoaded", async () => {
   });
   document.getElementById("close-sidebar-btn").addEventListener("click", () => {
     sidebar.classList.add("sidebar-hidden");
+    if (pinnedGlowId) {
+      pinnedGlowId = null;
+      applyHoverGlow(null);
+    }
   });
 
   // Initial render

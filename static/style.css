@@ -361,25 +361,24 @@ body.tree-body > .navbar {
   opacity: 0.18;
 }
 
+/* Glow emphasis is done purely with color/stroke-weight/opacity: a drop-shadow
+   filter on every segment blooms badly where many connectors overlap. */
 .connector-line.glow-parent {
   stroke: #2f855a;
   stroke-width: 3.5px;
   opacity: 1;
-  filter: drop-shadow(0 0 6px rgba(47, 133, 90, 0.7));
 }
 
 .connector-line.glow-child {
   stroke: #2b6cb0;
   stroke-width: 3.5px;
   opacity: 1;
-  filter: drop-shadow(0 0 6px rgba(43, 108, 176, 0.7));
 }
 
 .connector-line.glow-spouse {
   stroke: #c53030;
   stroke-width: 3.2px;
   opacity: 1;
-  filter: drop-shadow(0 0 6px rgba(197, 48, 48, 0.65));
 }
 
 .expand-badge {
