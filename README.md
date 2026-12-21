@@ -8,6 +8,7 @@ required.
 ## Contents
 
 - [Features](#features)
+- [Static asset caching](#static-asset-caching)
 - [Audit log](#audit-log)
 - [Invite links](#invite-links)
 - [Tech stack](#tech-stack)
@@ -27,6 +28,36 @@ required.
 - **Audit log** — who did what (tree edits, user creations, password changes) with success/failure, paginated for admins at `/admin/audit`, retained for a configurable window
 - **Session auth** — Argon2-hashed passwords, cookie sessions, and a forced password change on first login
 - **Small JSON API** — `/api/people` for programmatic access
+
+## Static asset caching
+
+Assets in `static/` are served from content-hashed URLs generated at compile
+time by `build.rs` (e.g. `/static/style.4912d2f3be85.css`). The hash changes
+whenever a file's bytes change, so:
+
+- **Unchanged files keep the same URL** — Cloudflare cache stays valid across
+  deploys, no purge needed.
+- **Changed files get a new URL** — automatic cache busting; old cached copies
+  become unreachable garbage that expires on their own.
+
+Served headers:
+
+| Response | Cache-Control |
+| -------- | ------------- |
+| `/static/{name}.{hash}.{ext}` | `public, max-age=31536000, immutable` |
+| SSR HTML pages & API endpoints | `no-cache, no-store, must-revalidate` (+ `Pragma: no-cache`) |
+
+Recommended Cloudflare cache rules to pair with this:
+
+| Resource     | Policy                 |
+| ------------ | ---------------------- |
+| `/static/*`  | Cache Everything       |
+| everything else | Bypass cache        |
+
+Docker builds stamp the version via build arg (`APP_VERSION=${{ github.sha }}`,
+see `.github/workflows/release.yml`); do not rely on the `latest` tag as the
+version since it does not change between deployments — the content hashes are
+what bust caches.
 
 ## Audit log
 

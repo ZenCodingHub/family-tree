@@ -12,9 +12,13 @@ RUN cargo build --release
 COPY --chown=nonroot:nonroot src ./src
 COPY --chown=nonroot:nonroot static ./static
 COPY --chown=nonroot:nonroot templates ./templates
+COPY --chown=nonroot:nonroot build.rs ./build.rs
 
 RUN touch src/main.rs \
     && cargo build --release
+
+ARG APP_VERSION=development
+ENV APP_VERSION=${APP_VERSION}
 
 RUN mkdir -p /app/data
 

@@ -9,6 +9,14 @@ use crate::{
     gedcom::{FamilyRec, Person},
 };
 
+/// Content-hashed asset URLs (fingerprints emitted by build.rs).
+pub mod assets {
+    pub const STYLE_CSS: &str = concat!("/static/", env!("ASSET_STYLE_CSS"));
+    pub const FAVICON_ICO: &str = concat!("/static/", env!("ASSET_FAVICON_ICO"));
+    pub const APP_JS: &str = concat!("/static/", env!("ASSET_APP_JS"));
+    pub const TREE_JS: &str = concat!("/static/", env!("ASSET_TREE_JS"));
+}
+
 #[derive(Template)]
 #[template(path = "layout.html")]
 pub struct Layout {
@@ -19,6 +27,9 @@ pub struct Layout {
     title: String,
     content: String,
     flash: Option<String>,
+    style_css: &'static str,
+    favicon_ico: &'static str,
+    app_js: &'static str,
 }
 
 impl Layout {
@@ -51,6 +62,9 @@ impl Layout {
             title: title.to_string(),
             content: body,
             flash,
+            style_css: assets::STYLE_CSS,
+            favicon_ico: assets::FAVICON_ICO,
+            app_js: assets::APP_JS,
         };
         match html.render() {
             Ok(html) => (StatusCode::OK, html),
@@ -59,11 +73,20 @@ impl Layout {
     }
 }
 
-/// Build an HTML response with the correct content type.
+/// Build an HTML response with the correct content type. SSR pages are marked
+/// non-cacheable (`no-store, must-revalidate`) so browsers and edge caches
+/// (e.g. Cloudflare) never serve stale HTML referencing outdated asset URLs.
 pub fn html_response(status: StatusCode, html: String) -> Response {
     (
         status,
-        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (
+                header::CACHE_CONTROL,
+                "no-cache, no-store, must-revalidate",
+            ),
+            (header::PRAGMA, "no-cache"),
+        ],
         html,
     )
         .into_response()
@@ -84,6 +107,10 @@ pub struct TreeTpl {
     pub role: String,
     pub must_change: bool,
     pub base_person_id: String,
+    pub style_css: &'static str,
+    pub favicon_ico: &'static str,
+    pub app_js: &'static str,
+    pub tree_js: &'static str,
 }
 
 #[derive(Template)]

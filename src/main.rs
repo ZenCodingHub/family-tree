@@ -26,6 +26,12 @@ use crate::templates::{
     PasswordTpl, PersonTpl, RootInfo, RootsTpl, TreeTpl, html_response,
 };
 
+/// Build version embedded at Docker build time (ARG APP_VERSION=${{ github.sha }}).
+pub const APP_VERSION: &str = match option_env!("APP_VERSION") {
+    Some(v) => v,
+    None => "development",
+};
+
 type AppResult<T> = Result<T, AppError>;
 
 struct AppError(StatusCode, String);
@@ -38,6 +44,8 @@ impl IntoResponse for AppError {
         let html = ErrorPage {
             title: format!("{} {}", self.0.as_u16(), status_text(self.0)),
             message: self.1,
+            style_css: templates::assets::STYLE_CSS,
+            favicon_ico: templates::assets::FAVICON_ICO,
         }
         .render()
         .unwrap_or_else(|_| "<p>Something went wrong.</p>".to_string());
@@ -61,6 +69,8 @@ fn status_text(code: StatusCode) -> &'static str {
 struct ErrorPage {
     title: String,
     message: String,
+    style_css: &'static str,
+    favicon_ico: &'static str,
 }
 
 impl From<sqlx::Error> for AppError {
@@ -313,6 +323,10 @@ async fn index(State(state): State<AppState>, ext: axum::http::Extensions) -> Ap
         role: session.role.as_str().to_string(),
         must_change: session.must_change_password,
         base_person_id,
+        style_css: crate::templates::assets::STYLE_CSS,
+        favicon_ico: crate::templates::assets::FAVICON_ICO,
+        app_js: crate::templates::assets::APP_JS,
+        tree_js: crate::templates::assets::TREE_JS,
     }
     .render()
     .map_err(template_error)?;
@@ -2477,23 +2491,33 @@ async fn settings_submit(
 
 async fn serve_static(Path(file): Path<String>) -> Response {
     // Only serve known asset types from the static dir; no traversal.
+    // Filenames carry a content hash (emitted by build.rs, e.g. style.ab12cd.css)
+    // so unchanged files keep stable URLs and changed ones get new ones.
     let (body, mime): (&'static [u8], &'static str) = match file.as_str() {
-        "style.css" => (
+        f if f == env!("ASSET_STYLE_CSS") => (
             include_bytes!("../static/style.css"),
             "text/css; charset=utf-8",
         ),
-        "app.js" => (
+        f if f == env!("ASSET_APP_JS") => (
             include_bytes!("../static/app.js"),
             "application/javascript; charset=utf-8",
         ),
-        "tree.js" => (
+        f if f == env!("ASSET_TREE_JS") => (
             include_bytes!("../static/tree.js"),
             "application/javascript; charset=utf-8",
         ),
-        "favicon.ico" => (include_bytes!("../static/favicon.ico"), "image/x-icon"),
+        f if f == env!("ASSET_FAVICON_ICO") => {
+            (include_bytes!("../static/favicon.ico"), "image/x-icon")
+        }
         _ => return (StatusCode::NOT_FOUND, "not found").into_response(),
     };
-    ([(header::CONTENT_TYPE, mime)], body).into_response()
+    (
+        [(header::CONTENT_TYPE, mime)],
+        // Content-hashed: safe to cache aggressively and mark immutable.
+        [(header::CACHE_CONTROL, "public, max-age=31536000, immutable")],
+        body,
+    )
+        .into_response()
 }
 
 // ---------------------------------------------------------------- health
@@ -2612,7 +2636,7 @@ async fn main() -> anyhow::Result<()> {
         .and_then(|s| s.parse().ok())
         .unwrap_or(8088);
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}")).await?;
-    tracing::info!("listening on http://0.0.0.0:{port}");
+    tracing::info!("version {APP_VERSION}, listening on http://0.0.0.0:{port}");
     axum::serve(listener, app)
         .with_graceful_shutdown(async {
             tokio::signal::ctrl_c().await.ok();
