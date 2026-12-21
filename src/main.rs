@@ -1,6 +1,9 @@
+mod config;
 mod db;
 mod gedcom;
 mod templates;
+
+
 
 use rand::seq::IteratorRandom;
 use std::collections::{HashMap, HashSet};
@@ -46,6 +49,7 @@ impl IntoResponse for AppError {
             message: self.1,
             style_css: templates::assets::STYLE_CSS,
             favicon_ico: templates::assets::FAVICON_ICO,
+            robots: templates::robots_directive(),
         }
         .render()
         .unwrap_or_else(|_| "<p>Something went wrong.</p>".to_string());
@@ -71,6 +75,7 @@ struct ErrorPage {
     message: String,
     style_css: &'static str,
     favicon_ico: &'static str,
+    robots: &'static str,
 }
 
 impl From<sqlx::Error> for AppError {
@@ -327,6 +332,7 @@ async fn index(State(state): State<AppState>, ext: axum::http::Extensions) -> Ap
         favicon_ico: crate::templates::assets::FAVICON_ICO,
         app_js: crate::templates::assets::APP_JS,
         tree_js: crate::templates::assets::TREE_JS,
+        robots: crate::templates::robots_directive(),
         show_footer: crate::templates::show_footer(),
     }
     .render()
@@ -2534,6 +2540,24 @@ async fn health() -> Response {
         .into_response()
 }
 
+/// Crawler policy: disallow everything by default. Set `ALLOW_SEARCH_ENGINES`
+/// to `1`/`true` in the environment to allow indexing of public pages.
+async fn robots_txt() -> Response {
+    let body = if crate::config::get().allow_search_engines {
+        "User-agent: *\nAllow: /\nDisallow: /admin\n".to_string()
+    } else {
+        "User-agent: *\nDisallow: /\n".to_string()
+    };
+    (
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        body,
+    )
+        .into_response()
+}
+
 // ---------------------------------------------------------------- main
 
 #[tokio::main]
@@ -2541,15 +2565,16 @@ async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt().init();
     dotenvy::dotenv().ok();
 
-    let data_folder =
-        std::path::PathBuf::from(std::env::var("DATA_FOLDER").unwrap_or_else(|_| "./data".into()));
+    let config = crate::config::get();
+
+    let data_folder = config.data_folder.clone();
     if !data_folder.exists() {
         std::fs::create_dir_all(&data_folder)?;
     }
-    let db_name = std::env::var("DB_NAME").unwrap_or_else(|_| "family_tree.db".into());
-    let db_path = data_folder.join(&db_name);
-    let ged_name = std::env::var("GED_NAME").unwrap_or_else(|_| "family_tree.ged".into());
-    let ged_path = data_folder.join(&ged_name);
+    let db_name = &config.db_name;
+    let db_path = data_folder.join(db_name);
+    let ged_name = &config.ged_name;
+    let ged_path = data_folder.join(ged_name);
 
     let db = Db::connect(&db_path.to_string_lossy().as_ref()).await?;
 
@@ -2557,11 +2582,7 @@ async fn main() -> anyhow::Result<()> {
     let state = AppState { db, store };
 
     // Audit/invite retention window in days (env AUDIT_RETENTION, default 7).
-    let audit_retention: i64 = std::env::var("AUDIT_RETENTION")
-        .ok()
-        .and_then(|v| v.trim().parse::<i64>().ok())
-        .filter(|d| *d > 0)
-        .unwrap_or(7);
+    let audit_retention: i64 = config.audit_retention_days;
 
     // Hourly housekeeping: prune audit rows and long-revoked invite links
     // older than the retention window, plus expired sessions.
@@ -2629,15 +2650,13 @@ async fn main() -> anyhow::Result<()> {
         .route("/invite/{token}", get(invite_signup_page).post(invite_signup_submit))
         .route("/logout", get(logout))
         .route("/healthz", get(health))
+        .route("/robots.txt", get(robots_txt))
         .merge(protected)
         .route("/static/{*file}", get(serve_static))
         .fallback(|| async { (StatusCode::NOT_FOUND, "not found") })
         .with_state(state);
 
-    let port: u16 = std::env::var("PORT")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(8088);
+    let port = crate::config::get().port;
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}")).await?;
     tracing::info!("version {APP_VERSION}, listening on http://0.0.0.0:{port}");
     axum::serve(listener, app)

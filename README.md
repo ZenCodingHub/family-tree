@@ -149,3 +149,7 @@ Environment variables (or a `.env` file):
 | `AUDIT_RETENTION`  | `7`               | Days to retain audit entries and revoked invites   |
 | `AUDIT_DISABLED`   | unset             | Set to `1`/`true` to disable audit logging         |
 | `DISABLE_FOOTER`   | unset             | Set to `1`/`true` to hide the site footer          |
+| `ALLOW_SEARCH_ENGINES` | unset        | Set to `1`/`true` to allow search-engine indexing (blocked by default) |
+
+Boolean variables (`AUDIT_DISABLED`, `DISABLE_FOOTER`, `ALLOW_SEARCH_ENGINES`)
+accept `1`, `true`, `yes`, or `on` (case-insensitive).

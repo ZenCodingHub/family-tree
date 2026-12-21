@@ -47,6 +47,6 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             BRANCH_NAME=${{ github.ref_name }}
-            APP_VERSION=${{ github.sha }}
+            APP_VERSION=${{ github.tag_name }}
           cache-from: type=gha,scope=family-tree
           cache-to: type=gha,mode=max,scope=family-tree

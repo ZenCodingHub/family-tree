@@ -136,10 +136,7 @@ impl Db {
         sqlx::query("CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_log(ts DESC)")
             .execute(&pool)
             .await?;
-        let audit_enabled = !matches!(
-            std::env::var("AUDIT_DISABLED").ok().as_deref(),
-            Some("1") | Some("true") | Some("yes") | Some("on")
-        );
+        let audit_enabled = crate::config::get().audit_enabled;
         if !audit_enabled {
             tracing::info!("audit logging disabled via AUDIT_DISABLED");
         }

@@ -1,8 +1,5 @@
 use askama::Template;
-use axum::{
-    http::{StatusCode, header},
-    response::{IntoResponse, Response},
-};
+use axum::{http::StatusCode, response::{IntoResponse, Response}};
 
 use crate::{
     db::Session,
@@ -17,13 +14,20 @@ pub mod assets {
     pub const TREE_JS: &str = concat!("/static/", env!("ASSET_TREE_JS"));
 }
 
-/// Whether the site footer should be rendered. Set `DISABLE_FOOTER=1` (or
-/// `true`) in the environment to hide it.
+/// Whether the site footer should be rendered (`DISABLE_FOOTER`).
 pub fn show_footer() -> bool {
-    !matches!(
-        std::env::var("DISABLE_FOOTER").ok().as_deref(),
-        Some("1") | Some("true") | Some("yes") | Some("on")
-    )
+    crate::config::get().show_footer
+}
+
+/// Robots directives for rendered HTML pages (meta tag and header value).
+/// Search-engine indexing is blocked by default; opt in with
+/// `ALLOW_SEARCH_ENGINES`.
+pub fn robots_directive() -> &'static str {
+    if crate::config::get().allow_search_engines {
+        "index, follow"
+    } else {
+        "noindex, nofollow"
+    }
 }
 
 #[derive(Template)]
@@ -39,6 +43,7 @@ pub struct Layout {
     style_css: &'static str,
     favicon_ico: &'static str,
     app_js: &'static str,
+    robots: &'static str,
     show_footer: bool,
 }
 
@@ -75,6 +80,7 @@ impl Layout {
             style_css: assets::STYLE_CSS,
             favicon_ico: assets::FAVICON_ICO,
             app_js: assets::APP_JS,
+            robots: robots_directive(),
             show_footer: show_footer(),
         };
         match html.render() {
@@ -87,16 +93,16 @@ impl Layout {
 /// Build an HTML response with the correct content type. SSR pages are marked
 /// non-cacheable (`no-store, must-revalidate`) so browsers and edge caches
 /// (e.g. Cloudflare) never serve stale HTML referencing outdated asset URLs.
+/// `X-Robots-Tag` mirrors the in-page robots meta tag: search engines are
+/// blocked by default unless `ALLOW_SEARCH_ENGINES` is set.
 pub fn html_response(status: StatusCode, html: String) -> Response {
     (
         status,
         [
-            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
-            (
-                header::CACHE_CONTROL,
-                "no-cache, no-store, must-revalidate",
-            ),
-            (header::PRAGMA, "no-cache"),
+            ("content-type", "text/html; charset=utf-8"),
+            ("cache-control", "no-cache, no-store, must-revalidate"),
+            ("pragma", "no-cache"),
+            ("x-robots-tag", robots_directive()),
         ],
         html,
     )
@@ -122,6 +128,7 @@ pub struct TreeTpl {
     pub favicon_ico: &'static str,
     pub app_js: &'static str,
     pub tree_js: &'static str,
+    pub robots: &'static str,
     pub show_footer: bool,
 }
 
