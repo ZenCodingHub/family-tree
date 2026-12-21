@@ -19,7 +19,7 @@ ged_io = "0.17.0"
 dotenvy = "0.15.7"
 serde_json = "1.0.157"
 cron_tab = { version = "0.2", features = ["async"] }
-rand = "0.9"
+rand = "0.10"
 
 [profile.release]
 lto = true
