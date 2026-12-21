@@ -148,3 +148,4 @@ Environment variables (or a `.env` file):
 | `GED_NAME`         | `family_tree.ged` | GEDCOM filename                                    |
 | `AUDIT_RETENTION`  | `7`               | Days to retain audit entries and revoked invites   |
 | `AUDIT_DISABLED`   | unset             | Set to `1`/`true` to disable audit logging         |
+| `DISABLE_FOOTER`   | unset             | Set to `1`/`true` to hide the site footer          |

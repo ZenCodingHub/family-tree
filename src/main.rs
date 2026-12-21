@@ -327,6 +327,7 @@ async fn index(State(state): State<AppState>, ext: axum::http::Extensions) -> Ap
         favicon_ico: crate::templates::assets::FAVICON_ICO,
         app_js: crate::templates::assets::APP_JS,
         tree_js: crate::templates::assets::TREE_JS,
+        show_footer: crate::templates::show_footer(),
     }
     .render()
     .map_err(template_error)?;
@@ -1449,7 +1450,8 @@ async fn admin_create_user(
     let render_page = |flash: Option<String>, error: Option<String>| async {
         admin_render(&state, &session, flash, error).await
     };
-    let username = form.username.trim().to_string();
+    // Usernames are case-insensitive and stored lowercase.
+    let username = form.username.trim().to_lowercase();
     if username.is_empty()
         || !username
             .chars()
@@ -1789,7 +1791,8 @@ async fn invite_signup_submit(
     let tree = state.store.tree().await;
     let people_list = all_people_refs(&tree);
 
-    let username = form.username.trim().to_string();
+    // Usernames are case-insensitive and stored lowercase.
+    let username = form.username.trim().to_lowercase();
     if username.is_empty()
         || !username
             .chars()

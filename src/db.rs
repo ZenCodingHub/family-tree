@@ -113,6 +113,12 @@ impl Db {
         let _ = sqlx::query("ALTER TABLE invite_links ADD COLUMN revoked_at TEXT")
             .execute(&pool)
             .await;
+        // Migration: usernames are case-insensitive; convert existing rows to
+        // lowercase so future lookups and the UNIQUE constraint stay simple.
+        // Idempotent: re-running matches zero rows.
+        sqlx::query("UPDATE users SET username = LOWER(username)")
+            .execute(&pool)
+            .await?;
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS audit_log (
                 id INTEGER PRIMARY KEY,
@@ -194,7 +200,9 @@ impl Db {
         password: &str,
     ) -> anyhow::Result<Option<Session>> {
         let row: Option<(i64, String, String, i64)> = sqlx::query_as(
-            "SELECT id, username, password_hash, must_change_password FROM users WHERE username = ?",
+            // COLLATE NOCASE makes login case-insensitive; usernames are stored
+            // lowercase (see migration in connect).
+            "SELECT id, username, password_hash, must_change_password FROM users WHERE username = ? COLLATE NOCASE",
         )
         .bind(username)
         .fetch_optional(&self.pool)
@@ -252,6 +260,8 @@ impl Db {
         Ok(res.rows_affected() > 0)
     }
 
+    /// Usernames are case-insensitive: they are stored lowercase, so every
+    /// caller's input is normalized here.
     pub async fn create_user(
         &self,
         username: &str,
@@ -265,7 +275,7 @@ impl Db {
             "INSERT INTO users (username, password_hash, role, must_change_password, base_person)
              VALUES (?, ?, ?, ?, ?)",
         )
-        .bind(username)
+        .bind(username.to_lowercase())
         .bind(hash)
         .bind(role.as_str())
         .bind(must_change as i64)
@@ -589,7 +599,10 @@ mod tests {
 
     fn tmp_db_path(name: &str) -> String {
         let p = std::env::temp_dir().join(format!("ft-test-{name}-{}.db", std::process::id()));
+        // Also drop WAL/SHM sidecars so a re-connect starts from a clean slate.
         let _ = std::fs::remove_file(&p);
+        let _ = std::fs::remove_file(p.with_extension("db-wal"));
+        let _ = std::fs::remove_file(p.with_extension("db-shm"));
         p.to_str().unwrap().to_string()
     }
 
@@ -609,6 +622,50 @@ mod tests {
         let s = db.authenticate("admin", "admin").await.unwrap().unwrap();
         assert_eq!(s.role, Role::Admin);
         assert!(s.must_change_password);
+    }
+
+    #[tokio::test]
+    async fn usernames_are_case_insensitive() {
+        let db = Db::connect(&tmp_db_path("ci")).await.unwrap();
+        // Stored lowercase even when created with mixed case.
+        assert!(db
+            .create_user("MiXeDcAsE", "password1", Role::Viewer, false, None)
+            .await
+            .unwrap());
+        let uname = sqlx::query_scalar::<_, String>("SELECT username FROM users WHERE id = 2")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(uname, "mixedcase");
+        // Login works with any casing of the same name...
+        for spelling in ["mixedcase", "MIXEDCASE", "MiXeDcAsE"] {
+            assert!(
+                db.authenticate(spelling, "password1").await.unwrap().is_some(),
+                "{spelling} should authenticate"
+            );
+        }
+        // ...and duplicates differing only in case are rejected by UNIQUE.
+        assert!(!db
+            .create_user("MixedCase", "password2", Role::Viewer, false, None)
+            .await
+            .unwrap());
+        // The startup migration lowercases pre-existing rows: simulate a
+        // legacy row and re-run connect on the same file. (Reuse the path
+        // directly — tmp_db_path would delete it.)
+        sqlx::query("INSERT INTO users (username, password_hash, role, must_change_password) VALUES ('LegacyUser', 'x', 'viewer', 0)")
+            .execute(&db.pool).await.unwrap();
+        drop(db);
+        let path = std::env::temp_dir().join(format!("ft-test-ci-{}.db", std::process::id()))
+            .to_str()
+            .unwrap()
+            .to_string();
+        let db2 = Db::connect(&path).await.unwrap();
+        let legacy = sqlx::query_scalar::<_, String>("SELECT username FROM users WHERE id = 3")
+            .fetch_one(&db2.pool).await.unwrap();
+        assert_eq!(legacy, "legacyuser");
+        // Legacy row is findable by any casing (invalid hash => no session,
+        // but lookup itself must succeed without error).
+        assert!(db2.authenticate("LEGACYUSER", "whatever").await.unwrap().is_none());
     }
 
     #[tokio::test]

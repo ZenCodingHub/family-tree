@@ -16,12 +16,33 @@ body.tree-body {
   flex-direction: column;
 }
 
-body.tree-body > .navbar {
+body.tree-body > .navbar,
+body.tree-body > footer.footer {
   flex-shrink: 0;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+
+main {
+  flex: 1 1 auto;
 }
 
 .tree-page {
   flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* Let the workspace and canvas column shrink below their content size so the
+   footer stays visible on short/mobile viewports. */
+.tree-workspace {
+  min-height: 0;
+}
+
+.tree-canvas-col {
   min-height: 0;
 }
 
@@ -65,6 +86,13 @@ body.tree-body > .navbar {
 [data-bs-theme="dark"] .ancestry-canvas {
   background-color: #212529;
   background-image: radial-gradient(#343a40 1px, transparent 1px);
+}
+
+/* Lower the canvas floor on small viewports so the drawer and footer fit. */
+@media (max-width: 991.98px) {
+  .ancestry-canvas {
+    min-height: 240px;
+  }
 }
 
 #tree-svg {
@@ -120,6 +148,9 @@ body.tree-body > .navbar {
 /* Unlinked drawer */
 .tree-drawer {
   max-height: 14rem;
+  /* Don't let the flex parent squeeze the drawer: that crushes the cards
+     inside it on short/mobile viewports. */
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   z-index: 20;
@@ -239,8 +270,8 @@ body.tree-body > .navbar {
   background: #adb5bd;
 }
 
-/* Profile sidebar: overlay drawer on all sizes (hidden => display:none, so an
-   off-screen translated sidebar can never create horizontal overflow). */
+/* Profile sidebar: overlay drawer on small screens (hidden => display:none, so
+   an off-screen translated sidebar can never create horizontal overflow). */
 .tree-sidebar {
   width: 320px;
   max-width: 85vw;
@@ -255,6 +286,36 @@ body.tree-body > .navbar {
 .sidebar-hidden {
   display: none !important;
   transform: translateX(100%);
+}
+
+/* Dimmed backdrop behind the overlay sidebar; tapping it closes the panel.
+   Only visible while the sidebar is open on small screens. */
+.tree-sidebar-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 25;
+  background: rgba(33, 37, 41, 0.5);
+}
+
+/* Desktop: the sidebar becomes its own column next to the canvas, so it never
+   overlaps the tree or the unlinked drawer. */
+@media (min-width: 992px) {
+  .tree-sidebar {
+    position: static;
+    width: 340px;
+    max-width: none;
+    flex-shrink: 0;
+    z-index: auto;
+    transition: none;
+  }
+
+  .sidebar-hidden {
+    transform: none;
+  }
+
+  .tree-sidebar-backdrop {
+    display: none !important;
+  }
 }
 
 /* Sidebar pills (Living/Deceased/Placeholder badges) */
@@ -419,4 +480,9 @@ body.tree-body > .navbar {
   .tree-unlinked-grid {
     grid-template-columns: 1fr;
   }
+}
+
+/* Keep unlinked cards at full height inside the scrollable grid. */
+#unlinked-drawer .ft-card {
+  min-height: 3rem;
 }

@@ -126,6 +126,24 @@ document.addEventListener("DOMContentLoaded", async () => {
   const drawer = document.getElementById("unlinked-drawer");
   const unlinkedGrid = document.getElementById("unlinked-grid");
 
+  // Small screens: the sidebar overlays the tree, so a dimmed backdrop is
+  // inserted behind it and closes the panel when tapped. On desktop the
+  // sidebar is an inline column and the backdrop stays unused (CSS-hidden).
+  const mqOverlay = window.matchMedia("(max-width: 991.98px)");
+  const sidebarBackdrop = document.createElement("div");
+  sidebarBackdrop.className = "tree-sidebar-backdrop d-none";
+  function applySidebarMode() {
+    const open = !sidebar.classList.contains("sidebar-hidden");
+    if (!mqOverlay.matches || !open) {
+      sidebarBackdrop.classList.add("d-none");
+      return;
+    }
+    sidebar.after(sidebarBackdrop);
+    sidebarBackdrop.classList.remove("d-none");
+  }
+  mqOverlay.addEventListener("change", applySidebarMode);
+  sidebarBackdrop.addEventListener("click", () => closeProfileSidebar());
+
   // Sort for starter dropdown (and fallback starter selection)
   const allSortedNodes = Array.from(nodeMap.values()).sort((a, b) => {
     if (a.missing !== b.missing) return a.missing ? 1 : -1;
@@ -872,7 +890,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     card.innerHTML = `
         <span class="ft-card-accent" style="background:${accent}"></span>
         <span class="ft-avatar-circle" style="width:36px;height:36px;background:${avatarBg};border-color:${accent}">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="${isFilledSilhouette(person.sex) ? accent : "none"}" stroke="${isFilledSilhouette(person.sex) ? "none" : accent}" stroke-width="2"><path d="${getSilhouettePath(person.sex)}" /></svg>
+          <svg width="20" height="20" viewBox="0 0 24 24"><path d="${getSilhouettePath(person.sex)}" fill="${isFilledSilhouette(person.sex) ? accent : "none"}" stroke="${isFilledSilhouette(person.sex) ? "none" : accent}" stroke-width="2" stroke-linecap="round" /></svg>
         </span>
         <span class="ft-card-main">
           <span class="ft-card-name-row">
@@ -909,6 +927,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     currentSidebarId = id;
 
     sidebar.classList.remove("sidebar-hidden");
+    applySidebarMode();
 
     const editBtn = document.getElementById("sb-edit-btn");
     if (editBtn) {
@@ -921,7 +940,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     const sbAvatar = document.getElementById("sb-avatar");
     sbAvatar.style.backgroundColor = avatarBg;
     sbAvatar.style.borderColor = accent;
-    sbAvatar.innerHTML = `<svg width="28" height="28" viewBox="0 0 24 24" fill="${isFilledSilhouette(person.sex) ? accent : "none"}" stroke="${isFilledSilhouette(person.sex) ? "none" : accent}" stroke-width="2"><path d="${getSilhouettePath(person.sex)}" /></svg>`;
+    sbAvatar.innerHTML = `<svg width="28" height="28" viewBox="0 0 24 24"><path d="${getSilhouettePath(person.sex)}" fill="${isFilledSilhouette(person.sex) ? accent : "none"}" stroke="${isFilledSilhouette(person.sex) ? "none" : accent}" stroke-width="2" stroke-linecap="round" /></svg>`;
 
     const sbName = document.getElementById("sb-name");
     sbName.textContent = person.missing
@@ -1061,11 +1080,22 @@ document.addEventListener("DOMContentLoaded", async () => {
       expandGroup(currentSidebarId, "children");
     }
   });
-  document.getElementById("close-sidebar-btn").addEventListener("click", () => {
+  function closeProfileSidebar() {
     sidebar.classList.add("sidebar-hidden");
+    applySidebarMode();
     if (pinnedGlowId) {
       pinnedGlowId = null;
       applyHoverGlow(null);
+    }
+  }
+  document
+    .getElementById("close-sidebar-btn")
+    .addEventListener("click", closeProfileSidebar);
+
+  // Escape closes the overlay profile sidebar.
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !sidebar.classList.contains("sidebar-hidden")) {
+      closeProfileSidebar();
     }
   });
 

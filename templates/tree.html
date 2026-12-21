@@ -79,7 +79,7 @@
     <!-- Main workspace -->
     <div class="flex-grow-1 d-flex position-relative tree-workspace">
       <!-- Tree canvas + unlinked drawer column -->
-      <div class="flex-grow-1 d-flex flex-column position-relative overflow-hidden">
+      <div class="tree-canvas-col flex-grow-1 d-flex flex-column position-relative overflow-hidden">
         <main id="tree-container" class="ancestry-canvas flex-grow-1 position-relative overflow-hidden">
           <svg id="tree-svg" class="d-block w-100 h-100"></svg>
 
@@ -269,6 +269,7 @@
     </div>
   </div>
 
+  {% if show_footer %}{% include "footer.html" %}{% endif %}
   <script src="https://cdn.jsdelivr.net/npm/jquery@3.7.1/dist/jquery.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.9/dist/js/bootstrap.bundle.min.js"
     integrity="sha384-WyOxWvTyr1QaMPfiPJSv76iReVthorl5uWlFtZPyK0IEB0hGzo9y5Bp9mYanr8Bu"

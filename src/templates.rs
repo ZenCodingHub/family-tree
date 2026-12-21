@@ -17,6 +17,15 @@ pub mod assets {
     pub const TREE_JS: &str = concat!("/static/", env!("ASSET_TREE_JS"));
 }
 
+/// Whether the site footer should be rendered. Set `DISABLE_FOOTER=1` (or
+/// `true`) in the environment to hide it.
+pub fn show_footer() -> bool {
+    !matches!(
+        std::env::var("DISABLE_FOOTER").ok().as_deref(),
+        Some("1") | Some("true") | Some("yes") | Some("on")
+    )
+}
+
 #[derive(Template)]
 #[template(path = "layout.html")]
 pub struct Layout {
@@ -30,6 +39,7 @@ pub struct Layout {
     style_css: &'static str,
     favicon_ico: &'static str,
     app_js: &'static str,
+    show_footer: bool,
 }
 
 impl Layout {
@@ -65,6 +75,7 @@ impl Layout {
             style_css: assets::STYLE_CSS,
             favicon_ico: assets::FAVICON_ICO,
             app_js: assets::APP_JS,
+            show_footer: show_footer(),
         };
         match html.render() {
             Ok(html) => (StatusCode::OK, html),
@@ -111,6 +122,7 @@ pub struct TreeTpl {
     pub favicon_ico: &'static str,
     pub app_js: &'static str,
     pub tree_js: &'static str,
+    pub show_footer: bool,
 }
 
 #[derive(Template)]
