@@ -16,3 +16,6 @@ build-release:
 
 test:
 	cargo test
+
+release:
+	python3 scripts/release.py
