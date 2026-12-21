@@ -62,7 +62,7 @@ def prompt(message):
 
 
 def get_changelog(previous_tag):
-    """Generate a changelog from commits since the previous release."""
+    """Generate a plain-text changelog from commits since the previous release."""
     revision = f"{previous_tag}..HEAD" if previous_tag else "HEAD"
 
     commits = git(
@@ -74,10 +74,7 @@ def get_changelog(previous_tag):
     if not commits:
         return ""
 
-    return "\n".join(
-        f"  {colour('•', C.GREEN)} {colour(commit, C.WHITE)}"
-        for commit in commits
-    )
+    return "\n".join(f"  • {commit}" for commit in commits)
 
 
 def main():
@@ -220,7 +217,15 @@ def main():
 
     heading("Release message")
 
-    print(colour(default_message, C.WHITE))
+    for line in default_message.splitlines():
+        if line == "What's Changed":
+            print(colour(line, C.CYAN, C.BOLD))
+        elif line.startswith("─"):
+            print(colour(line, C.GREY))
+        elif line.startswith("  •"):
+            print(f"  {colour('•', C.GREEN)}{line[3:]}")
+        else:
+            print(colour(line, C.WHITE))
 
     # Customise release message
     message = prompt(
