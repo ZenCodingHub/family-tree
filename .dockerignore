@@ -5,3 +5,8 @@ scripts/
 .env
 local/
 docker_local/
+.git
+.github
+data
+*.log
+.env.*
