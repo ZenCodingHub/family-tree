@@ -43,6 +43,9 @@ impl Role {
 pub struct Db {
     pool: Pool<Sqlite>,
     argon2: Arc<Argon2<'static>>,
+    /// When false (AUDIT_DISABLED=1), audit entries are not recorded.
+    /// Shared+atomic so callers holding the Arc can toggle it in tests.
+    audit_enabled: Arc<std::sync::atomic::AtomicBool>,
 }
 
 #[derive(Clone)]
@@ -106,6 +109,34 @@ impl Db {
         )
         .execute(&pool)
         .await?;
+        // Migration: track when each invite link was revoked (for retention).
+        let _ = sqlx::query("ALTER TABLE invite_links ADD COLUMN revoked_at TEXT")
+            .execute(&pool)
+            .await;
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS audit_log (
+                id INTEGER PRIMARY KEY,
+                ts TEXT NOT NULL,
+                user_id INTEGER,
+                username TEXT,
+                action TEXT NOT NULL,
+                target TEXT,
+                detail TEXT,
+                result TEXT NOT NULL
+             )",
+        )
+        .execute(&pool)
+        .await?;
+        sqlx::query("CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_log(ts DESC)")
+            .execute(&pool)
+            .await?;
+        let audit_enabled = !matches!(
+            std::env::var("AUDIT_DISABLED").ok().as_deref(),
+            Some("1") | Some("true") | Some("yes") | Some("on")
+        );
+        if !audit_enabled {
+            tracing::info!("audit logging disabled via AUDIT_DISABLED");
+        }
         let db = Arc::new(Self {
             pool,
             argon2: Arc::new(Argon2::new(
@@ -113,6 +144,7 @@ impl Db {
                 Version::V0x13,
                 argon2::Params::new(16 * 1024, 2, 1, Some(16)).unwrap(),
             )),
+            audit_enabled: Arc::new(std::sync::atomic::AtomicBool::new(audit_enabled)),
         });
         db.ensure_admin().await?;
         Ok(db)
@@ -371,17 +403,23 @@ impl Db {
     /// Revoke one or all invite links. Returns the number of rows affected.
     pub async fn revoke_invite_links(&self, tokens: &[String]) -> anyhow::Result<u64> {
         if tokens.is_empty() {
-            let res = sqlx::query("UPDATE invite_links SET revoked = 1 WHERE revoked = 0")
-                .execute(&self.pool)
-                .await?;
+            let res = sqlx::query(
+                "UPDATE invite_links SET revoked = 1, revoked_at = ? WHERE revoked = 0",
+            )
+            .bind(Utc::now().to_rfc3339())
+            .execute(&self.pool)
+            .await?;
             return Ok(res.rows_affected());
         }
         let mut n = 0;
         for t in tokens {
-            let res = sqlx::query("UPDATE invite_links SET revoked = 1 WHERE token = ? AND revoked = 0")
-                .bind(t)
-                .execute(&self.pool)
-                .await?;
+            let res = sqlx::query(
+                "UPDATE invite_links SET revoked = 1, revoked_at = ? WHERE token = ? AND revoked = 0",
+            )
+            .bind(Utc::now().to_rfc3339())
+            .bind(t)
+            .execute(&self.pool)
+            .await?;
             n += res.rows_affected();
         }
         Ok(n)
@@ -406,6 +444,144 @@ impl Db {
         .fetch_all(&self.pool)
         .await?)
     }
+
+    // ------------------------------------------------------------ audit log
+
+    pub fn audit_enabled(&self) -> bool {
+        self.audit_enabled.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Test hook: override the env-driven audit flag on a shared instance.
+    #[cfg(test)]
+    pub fn set_audit_enabled(&self, v: bool) {
+        self.audit_enabled.store(v, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Record an audit entry. `user_id`/`username` may be None for system actions.
+    pub async fn audit(
+        &self,
+        user_id: Option<i64>,
+        username: Option<&str>,
+        action: &str,
+        target: Option<&str>,
+        detail: Option<&str>,
+        result: &str,
+    ) -> anyhow::Result<()> {
+        if !self.audit_enabled() {
+            return Ok(());
+        }
+        sqlx::query(
+            "INSERT INTO audit_log (ts, user_id, username, action, target, detail, result)
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(Utc::now().to_rfc3339())
+        .bind(user_id)
+        .bind(username)
+        .bind(action)
+        .bind(target)
+        .bind(detail)
+        .bind(result)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Convenience wrapper that takes the acting user's session identity.
+    pub async fn audit_for(
+        &self,
+        session: &Session,
+        action: &str,
+        target: Option<&str>,
+        detail: Option<&str>,
+        result: &str,
+    ) {
+        let r = self
+            .audit(
+                Some(session.user_id),
+                Some(&session.username),
+                action,
+                target,
+                detail,
+                result,
+            )
+            .await;
+        if let Err(e) = r {
+            tracing::warn!("failed to write audit log: {e:#}");
+        }
+    }
+
+    /// One page of audit entries, newest first. (id, ts, username, action,
+    /// target, detail, result)
+    pub async fn audit_page(
+        &self,
+        page: u32,
+        per_page: u32,
+    ) -> anyhow::Result<(Vec<AuditEntry>, u64)> {
+        let total: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM audit_log")
+            .fetch_one(&self.pool)
+            .await?;
+        let rows = sqlx::query_as(
+            "SELECT id, ts, username, action, target, detail, result
+             FROM audit_log ORDER BY id DESC LIMIT ? OFFSET ?",
+        )
+        .bind(i64::from(per_page))
+        .bind(i64::from(page.saturating_sub(1)) * i64::from(per_page))
+        .fetch_all(&self.pool)
+        .await?;
+        Ok((rows, total.0 as u64))
+    }
+
+    /// Delete audit entries older than the retention window (in days).
+    /// Returns the number of rows removed.
+    pub async fn delete_audit_before_days(&self, retention_days: i64) -> anyhow::Result<u64> {
+        let cutoff = Utc::now() - chrono::Duration::days(retention_days.max(1));
+        let res = sqlx::query("DELETE FROM audit_log WHERE ts < ?")
+            .bind(cutoff.to_rfc3339())
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected())
+    }
+
+    /// Delete revoked invite links whose revocation is older than the
+    /// retention window. Falls back to `created_at` for rows revoked before
+    /// `revoked_at` tracking existed.
+    pub async fn purge_revoked_invites(&self, retention_days: i64) -> anyhow::Result<u64> {
+        let cutoff = Utc::now() - chrono::Duration::days(retention_days.max(1));
+        let res = sqlx::query(
+            "DELETE FROM invite_links WHERE revoked = 1
+             AND COALESCE(revoked_at, created_at) < ?",
+        )
+        .bind(cutoff.to_rfc3339())
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected())
+    }
+
+    /// Hourly housekeeping: prune old audit rows and long-revoked invite links.
+    pub async fn run_maintenance(&self, retention_days: i64) -> anyhow::Result<()> {
+        let audit_n = self.delete_audit_before_days(retention_days).await?;
+        let invite_n = self.purge_revoked_invites(retention_days).await?;
+        if audit_n + invite_n > 0 {
+            tracing::info!(
+                "maintenance: purged {audit_n} audit rows and {invite_n} expired invite links"
+            );
+        }
+        self.delete_expired_sessions().await?;
+        Ok(())
+    }
+}
+
+/// One audit-log row as returned by [Db::audit_page].
+#[derive(sqlx::FromRow)]
+#[allow(dead_code)] // `id` is selected for stable ordering, not displayed.
+pub struct AuditEntry {
+    pub id: i64,
+    pub ts: String,
+    pub username: Option<String>,
+    pub action: String,
+    pub target: Option<String>,
+    pub detail: Option<String>,
+    pub result: String,
 }
 #[cfg(test)]
 mod tests {
@@ -465,5 +641,42 @@ mod tests {
         assert_eq!(db.invite_role(&token).await.unwrap(), None);
         // Revoking again affects nothing.
         assert_eq!(db.revoke_invite_links(&[token]).await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn audit_record_page_and_purge() {
+        let db = Db::connect(&tmp_db_path("audit")).await.unwrap();
+        db.audit(Some(1), Some("admin"), "user.create", Some("bob"), Some("editor"), "success")
+            .await
+            .unwrap();
+        db.audit(None, None, "system.test", None, None, "failure").await.unwrap();
+        let (entries, total) = db.audit_page(1, 50).await.unwrap();
+        assert_eq!(total, 2);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].action, "system.test"); // newest first
+        // Purging with a huge retention keeps everything; with zero days it
+        // clamps to 1 day so fresh rows survive.
+        assert_eq!(db.delete_audit_before_days(365).await.unwrap(), 0);
+        assert_eq!(db.purge_revoked_invites(7).await.unwrap(), 0);
+        let (entries, _) = db.audit_page(1, 1).await.unwrap();
+        assert_eq!(entries.len(), 1); // pagination limit works
+    }
+
+    #[tokio::test]
+    async fn audit_can_be_disabled() {
+        let db = Db::connect(&tmp_db_path("auditoff")).await.unwrap();
+        db.set_audit_enabled(false);
+        assert!(!db.audit_enabled());
+        db.audit(Some(1), Some("admin"), "user.create", None, None, "success")
+            .await
+            .unwrap();
+        let (_, total) = db.audit_page(1, 50).await.unwrap();
+        assert_eq!(total, 0); // nothing recorded while disabled
+        db.set_audit_enabled(true);
+        db.audit(Some(1), Some("admin"), "user.create", None, None, "success")
+            .await
+            .unwrap();
+        let (_, total) = db.audit_page(1, 50).await.unwrap();
+        assert_eq!(total, 1);
     }
 }

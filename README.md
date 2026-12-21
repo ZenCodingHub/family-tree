@@ -8,6 +8,8 @@ required.
 ## Contents
 
 - [Features](#features)
+- [Audit log](#audit-log)
+- [Invite links](#invite-links)
 - [Tech stack](#tech-stack)
 - [Getting started](#getting-started)
   - [Starter account](#starter-account)
@@ -21,8 +23,32 @@ required.
 - **Interactive tree browser** — roots view listing all family lines, plus a lazy-loading node graph (`/roots`, `/tree/node/{id}`, `/tree/full`)
 - **Person & family editing** — add/edit people and families directly in the browser; relations (parents, spouses, children) are updated in the GEDCOM data
 - **User accounts with roles** — `admin`, `editor`, and `viewer`; viewers are read-only, admins manage users at `/admin`
+- **Invite links** — admins mint shareable editor/viewer signup links that can be revoked; sign-ups choose their own username, password, and base person
+- **Audit log** — who did what (tree edits, user creations, password changes) with success/failure, paginated for admins at `/admin/audit`, retained for a configurable window
 - **Session auth** — Argon2-hashed passwords, cookie sessions, and a forced password change on first login
 - **Small JSON API** — `/api/people` for programmatic access
+
+## Audit log
+
+Every tree change (person/family add, edit, delete, GEDCOM import/clear), user
+lifecycle event (creation, deletion, password change/reset), and invite-link
+create/revoke is recorded with actor, action, target, detail, and result
+(`success`/`failure`).
+
+Admins view it under **Audit log** in the navbar (`/admin/audit`, 50 entries per
+page). An hourly cron job prunes entries older than `AUDIT_RETENTION` days
+(default 7) and also clears expired sessions and long-revoked invite links.
+
+Set `AUDIT_DISABLED=1` to stop recording audit entries entirely (the page and
+retention job keep running; existing entries are still purged per retention).
+
+## Invite links
+
+On the admin page you can create an invite link granting **editor** or **viewer**
+access (never admin), copy or revoke it at any time. The recipient opens the
+link, picks a username, password (min 8 characters), and their base person, and
+is signed in immediately with a forced password change on next use. Revoked or
+invalid links return 404.
 
 ## Tech stack
 
@@ -83,9 +109,11 @@ account — see [Starter account](#starter-account).
 
 Environment variables (or a `.env` file):
 
-| Variable      | Default           | Purpose                      |
-| ------------- | ----------------- | ---------------------------- |
-| `PORT`        | `8088`            | HTTP listen port             |
-| `DATA_FOLDER` | `./data`          | Where the DB and GEDCOM live |
-| `DB_NAME`     | `family_tree.db`  | SQLite database filename     |
-| `GED_NAME`    | `family_tree.ged` | GEDCOM filename              |
+| Variable           | Default           | Purpose                                            |
+| ------------------ | ----------------- | -------------------------------------------------- |
+| `PORT`             | `8088`            | HTTP listen port                                   |
+| `DATA_FOLDER`      | `./data`          | Where the DB and GEDCOM live                       |
+| `DB_NAME`          | `family_tree.db`  | SQLite database filename                           |
+| `GED_NAME`         | `family_tree.ged` | GEDCOM filename                                    |
+| `AUDIT_RETENTION`  | `7`               | Days to retain audit entries and revoked invites   |
+| `AUDIT_DISABLED`   | unset             | Set to `1`/`true` to disable audit logging         |

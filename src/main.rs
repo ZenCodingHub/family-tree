@@ -22,8 +22,8 @@ use gedcom::{FamilyRec, Person, Store, Tree, remove_individual};
 use serde::Serialize;
 
 use crate::templates::{
-    AdminTpl, EditFamilyTpl, EditPersonTpl, FamilyTpl, IndRef, Layout, LoginTpl, PasswordTpl,
-    PersonTpl, RootInfo, RootsTpl, TreeTpl, html_response,
+    AdminTpl, AuditTpl, EditFamilyTpl, EditPersonTpl, FamilyTpl, IndRef, Layout, LoginTpl,
+    PasswordTpl, PersonTpl, RootInfo, RootsTpl, TreeTpl, html_response,
 };
 
 type AppResult<T> = Result<T, AppError>;
@@ -507,6 +507,16 @@ async fn delete_person(
         return Err(AppError(StatusCode::NOT_FOUND, "person not found".into()));
     }
     tracing::info!("deleted person {ind_id}");
+    state
+        .db
+        .audit_for(
+            &session,
+            "tree.edit",
+            Some(ind_id.as_str()),
+            Some("deleted person"),
+            if ok { "success" } else { "failure" },
+        )
+        .await;
     roots_page(&state, &session, Some(format!("{ind_id} deleted."))).await
 }
 
@@ -899,6 +909,16 @@ async fn edit_person_submit(
         .await
         .map_err(AppError::from)?;
     let rel_error = rel_err.lock().unwrap().take();
+    state
+        .db
+        .audit_for(
+            &session,
+            "tree.edit",
+            Some(ind_id.as_str()),
+            Some("edited person and relationships"),
+            if ok { "success" } else { "failure" },
+        )
+        .await;
     let flash = if !ok {
         rel_error
     } else {
@@ -969,6 +989,7 @@ async fn add_person(
         }
     };
     let redirect_path = format!("/p/{new_id}");
+    let audit_target = new_id.clone();
     let rel_err: std::sync::Arc<std::sync::Mutex<Option<String>>> =
         std::sync::Arc::new(std::sync::Mutex::new(None));
     let rel_slot = rel_err.clone();
@@ -1003,6 +1024,16 @@ async fn add_person(
         })
         .await
         .map_err(AppError::from)?;
+    state
+        .db
+        .audit_for(
+            &session,
+            "tree.add_person",
+            Some(audit_target.as_str()),
+            None,
+            if ok { "success" } else { "failure" },
+        )
+        .await;
     if ok {
         Ok(Redirect::to(&redirect_path).into_response())
     } else {
@@ -1158,6 +1189,16 @@ async fn edit_family_submit(
         })
         .await
         .map_err(AppError::from)?;
+    state
+        .db
+        .audit_for(
+            &session,
+            "tree.family",
+            Some(fam_id.as_str()),
+            None,
+            if ok { "success" } else { "failure" },
+        )
+        .await;
     let flash = ok.then(|| "Family saved and family_tree.ged updated.".to_string());
     let tree = state.store.tree().await;
     let Some(fam) = tree.fam(&fam_id) else {
@@ -1217,6 +1258,7 @@ async fn new_family(
         }
     };
     let redirect_path = format!("/f/{fam_id}");
+    let audit_target = fam_id.clone();
     let ok = state
         .store
         .mutate(move |tree| {
@@ -1251,6 +1293,16 @@ async fn new_family(
         })
         .await
         .map_err(AppError::from)?;
+    state
+        .db
+        .audit_for(
+            &session,
+            "tree.add_family",
+            Some(audit_target.as_str()),
+            None,
+            if ok { "success" } else { "failure" },
+        )
+        .await;
     if ok {
         Ok(Redirect::to(&redirect_path).into_response())
     } else {
@@ -1315,6 +1367,10 @@ async fn password_submit(
         .db
         .set_password(session.user_id, &form.new, !was_forced)
         .await?;
+    state
+        .db
+        .audit_for(&session, "user.password_change", None, None, "success")
+        .await;
     if was_forced {
         // First-login password change: go straight to the main page.
         Ok(Redirect::to("/").into_response())
@@ -1434,6 +1490,16 @@ async fn admin_create_user(
             if bp.is_empty() { None } else { Some(&bp) },
         )
         .await?;
+    state
+        .db
+        .audit_for(
+            &session,
+            "user.create",
+            Some(username.as_str()),
+            Some(role.as_str()),
+            if created { "success" } else { "failure" },
+        )
+        .await;
     if !created {
         return render_page(None, Some(format!("User '{username}' already exists."))).await;
     }
@@ -1463,6 +1529,16 @@ async fn admin_delete_user(
         )
     } else {
         let deleted = state.db.delete_user(form.id).await?;
+        state
+            .db
+            .audit_for(
+                &session,
+                "user.delete",
+                Some(&form.id.to_string()),
+                None,
+                if deleted { "success" } else { "failure" },
+            )
+            .await;
         if deleted {
             (Some("User deleted.".into()), None)
         } else {
@@ -1497,6 +1573,16 @@ async fn admin_reset_password(
         .await;
     }
     let changed = state.db.reset_password(form.id, &form.password).await?;
+    state
+        .db
+        .audit_for(
+            &session,
+            "user.password_reset",
+            Some(&form.id.to_string()),
+            None,
+            if changed { "success" } else { "failure" },
+        )
+        .await;
     let (flash, error) = if changed {
         (
             Some("Password reset — the user must change it on next login.".into()),
@@ -1535,6 +1621,16 @@ async fn admin_create_invite(
         .await;
     }
     let (token, _) = state.db.create_invite_link(role, session.user_id).await?;
+    state
+        .db
+        .audit_for(
+            &session,
+            "invite.create",
+            Some(token.as_str()),
+            Some(role.as_str()),
+            "success",
+        )
+        .await;
     admin_render(
         &state,
         &session,
@@ -1560,12 +1656,52 @@ async fn admin_revoke_invite(
     let session = ext_session(&ext)?;
     require_admin(&session)?;
     let n = state.db.revoke_invite_links(&[form.token.trim().to_string()]).await?;
+    state
+        .db
+        .audit_for(
+            &session,
+            "invite.revoke",
+            Some(form.token.trim()),
+            None,
+            if n > 0 { "success" } else { "failure" },
+        )
+        .await;
     let (flash, error) = if n > 0 {
         (Some("Invite link revoked.".into()), None)
     } else {
         (None, Some("No such active invite link.".to_string()))
     };
     admin_render(&state, &session, flash, error).await
+}
+
+// ---------------------------------------------------------------- audit log
+
+const AUDIT_PAGE_SIZE: u32 = 50;
+
+/// GET /admin/audit?page=N — paginated audit table, admins only.
+async fn admin_audit_page(
+    State(state): State<AppState>,
+    ext: axum::http::Extensions,
+    Query(q): Query<HashMap<String, String>>,
+) -> AppResult<Response> {
+    let session = ext_session(&ext)?;
+    require_admin(&session)?;
+    let page = q
+        .get("page")
+        .and_then(|p| p.parse::<u32>().ok())
+        .map(|p| p.max(1))
+        .unwrap_or(1);
+    let (entries, total) = state.db.audit_page(page, AUDIT_PAGE_SIZE).await?;
+    let pages = ((total as f64) / (AUDIT_PAGE_SIZE as f64)).ceil() as u32;
+    let body = AuditTpl {
+        entries,
+        page,
+        pages,
+        total,
+    }
+    .render()
+    .map_err(template_error)?;
+    Ok(Layout::render(&session, "Audit log", body, None))
 }
 
 // ---------------------------------------------------------------- invite signup (public)
@@ -1688,6 +1824,18 @@ async fn invite_signup_submit(
     {
         Ok(true) => {
             tracing::info!("new user '{username}' signed up via invite link");
+            state
+                .db
+                .audit(
+                    None,
+                    Some(&username),
+                    "user.create",
+                    Some(&token),
+                    Some("signed up via invite link"),
+                    "success",
+                )
+                .await
+                .ok();
             match state.db.authenticate(&username, &form.password).await {
                 Ok(Some(session)) => match state.db.create_session(session.user_id).await {
                     Ok(sess_token) => {
@@ -1718,13 +1866,20 @@ async fn invite_signup_submit(
                 }
             }
         }
-        Ok(false) => render_invite_page(
-            &token,
-            role_label,
-            Some(format!("Username '{username}' is already taken.")),
-            &username,
-            &people_list,
-        ),
+        Ok(false) => {
+            state
+                .db
+                .audit(None, Some(&username), "user.create", Some(&token), None, "failure")
+                .await
+                .ok();
+            render_invite_page(
+                &token,
+                role_label,
+                Some(format!("Username '{username}' is already taken.")),
+                &username,
+                &people_list,
+            )
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("Could not create account: {e}"),
@@ -1758,6 +1913,10 @@ async fn admin_import_gedcom(
     match state.store.replace(&form.gedcom).await {
         Ok(()) => {
             tracing::info!("GEDCOM replaced via admin import");
+            state
+                .db
+                .audit_for(&session, "tree.import_gedcom", None, None, "success")
+                .await;
             admin_render(
                 &state,
                 &session,
@@ -1768,6 +1927,10 @@ async fn admin_import_gedcom(
         }
         Err(e) => {
             let msg = format!("{e:#}");
+            state
+                .db
+                .audit_for(&session, "tree.import_gedcom", None, None, "failure")
+                .await;
             admin_render(
                 &state,
                 &session,
@@ -1845,6 +2008,10 @@ async fn admin_clear_tree(
     })?;
 
     tracing::warn!("Admin {} cleared the family tree", session.username);
+    state
+        .db
+        .audit_for(&session, "tree.clear", None, None, "success")
+        .await;
 
     Ok(Redirect::to("/admin"))
 }
@@ -2283,6 +2450,10 @@ async fn settings_submit(
             .db
             .set_password(session.user_id, &form.new, !was_forced)
             .await?;
+        state
+            .db
+            .audit_for(&session, "user.password_change", None, None, "success")
+            .await;
         if was_forced {
             // First-login flow: land on the main page.
             return Ok(Redirect::to("/").into_response());
@@ -2358,15 +2529,24 @@ async fn main() -> anyhow::Result<()> {
     let store = Store::load(ged_path.to_string_lossy().as_ref()).await?;
     let state = AppState { db, store };
 
-    // Nightly cleanup of expired sessions (sec min hour day month weekday year).
+    // Audit/invite retention window in days (env AUDIT_RETENTION, default 7).
+    let audit_retention: i64 = std::env::var("AUDIT_RETENTION")
+        .ok()
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .filter(|d| *d > 0)
+        .unwrap_or(7);
+
+    // Hourly housekeeping: prune audit rows and long-revoked invite links
+    // older than the retention window, plus expired sessions.
+    // (sec min hour day month weekday year)
     let mut cron = AsyncCron::new(Utc);
-    cron.add_fn("0 30 3 * * * *", {
+    cron.add_fn("0 0 * * * * *", {
         let db = state.db.clone();
         move || {
             let db = db.clone();
             async move {
-                if let Err(e) = db.delete_expired_sessions().await {
-                    tracing::warn!("expired-session cleanup failed: {e:#}");
+                if let Err(e) = db.run_maintenance(audit_retention).await {
+                    tracing::warn!("hourly maintenance failed: {e:#}");
                 }
             }
         }
@@ -2405,6 +2585,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/admin/users", post(admin_create_user))
         .route("/admin/users/delete", post(admin_delete_user))
         .route("/admin/users/password", post(admin_reset_password))
+        .route("/admin/audit", get(admin_audit_page))
         .route("/admin/invites", post(admin_create_invite))
         .route("/admin/invites/revoke", post(admin_revoke_invite))
         .route("/admin/gedcom", post(admin_import_gedcom))

@@ -181,3 +181,12 @@ pub struct AdminTpl<'a> {
 }
 
 
+
+#[derive(Template)]
+#[template(path = "audit.html")]
+pub struct AuditTpl {
+    pub entries: Vec<crate::db::AuditEntry>,
+    pub page: u32,
+    pub pages: u32,
+    pub total: u64,
+}

@@ -4,6 +4,8 @@ services:
     image: ghcr.io/zencodinghub/family-tree:latest
     ports:
       - "8088:8088"
+    environment:
+      - AUDIT_RETENTION: "7"
     volumes:
       - famdata:/app/data
 
