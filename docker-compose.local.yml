@@ -1,5 +1,6 @@
 services:
   app:
+    container_name: family-tree
     build: .
     user: "65532:65532"
     ports:

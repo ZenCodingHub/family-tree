@@ -1,5 +1,6 @@
 services:
   app:
+    container_name: family-tree
     image: ghcr.io/zencodinghub/family-tree:latest
     ports:
       - "8088:8088"
