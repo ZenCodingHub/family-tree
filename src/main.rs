@@ -2,6 +2,7 @@ mod db;
 mod gedcom;
 mod templates;
 
+use rand::seq::IteratorRandom;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -1394,13 +1395,33 @@ async fn admin_create_user(
     let Some(role) = Role::parse(&form.role) else {
         return render_page(None, Some("Invalid role.".into())).await;
     };
-    let bp = form.base_person.trim().trim_matches('@').to_string();
-    if !bp.is_empty() {
-        let tree = state.store.tree().await;
+    let tree = state.store.tree().await;
+
+    let bp = form.base_person.trim().trim_matches('@');
+
+    let bp = if bp.is_empty() {
+        let random_person = {
+            tree.individuals
+                .values()
+                .choose(&mut rand::rng())
+                .map(|person| person.id.clone())
+        };
+
+        match random_person {
+            Some(id) => id,
+            None => {
+                return render_page(None, Some("No individuals found in tree.".into())).await;
+            }
+        }
+    } else {
+        let bp = bp.to_string();
+
         if tree.ind(&bp).is_none() {
             return render_page(None, Some("Unknown base person.".into())).await;
         }
-    }
+
+        bp
+    };
     let created = state
         .db
         .create_user(
