@@ -2,22 +2,21 @@ FROM cgr.dev/chainguard/rust:latest AS builder
 
 WORKDIR /app
 
-COPY Cargo.toml Cargo.lock ./
+COPY --chown=nonroot:nonroot Cargo.toml Cargo.lock ./
 
 RUN mkdir -p src \
     && printf 'fn main() {}\n' > src/main.rs
 
 RUN cargo build --release
 
-COPY src ./src
-COPY static ./static
-COPY templates ./templates
+COPY --chown=nonroot:nonroot src ./src
+COPY --chown=nonroot:nonroot static ./static
+COPY --chown=nonroot:nonroot templates ./templates
 
 RUN touch src/main.rs \
     && cargo build --release
 
-RUN mkdir -p /app/data \
-    && chown -R 65532:65532 /app/data
+RUN mkdir -p /app/data
 
 FROM cgr.dev/chainguard/glibc-dynamic:latest AS runtime
 
