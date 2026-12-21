@@ -20,6 +20,20 @@
       }
     });
   });
+
+  // Copy invite links to the clipboard (admin page).
+  document.querySelectorAll(".copy-invite").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var url = window.location.origin + btn.dataset.url;
+      navigator.clipboard.writeText(url).then(function () {
+        var old = btn.textContent;
+        btn.textContent = "Copied!";
+        setTimeout(function () {
+          btn.textContent = old;
+        }, 1500);
+      });
+    });
+  });
 })();
 // Dark / light / auto theme toggle (Bootstrap 5.3 data-bs-theme).
 (function () {

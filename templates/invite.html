@@ -1,0 +1,47 @@
+<div class="row justify-content-center">
+  <div class="col-md-6 col-lg-5">
+    <div class="card mt-5">
+      <div class="card-body">
+        <h1 class="h4 card-title">Join the family tree</h1>
+        <p class="text-body-secondary small">
+          You were invited as a
+          {% if role_label == "editor" %}
+          <span class="badge text-bg-primary">editor</span> — you can change the tree.
+          {% else %}
+          <span class="badge text-bg-secondary">viewer</span> — read-only access.
+          {% endif %}
+        </p>
+        {% match error %}{% when Some with (e) %}
+        <div class="alert alert-danger">{{ e }}</div>
+        {% when None %}{% endmatch %}
+        <form method="post" action="/invite/{{ token }}">
+          <input type="hidden" name="token" value="{{ token }}" />
+          <div class="mb-3">
+            <label class="form-label" for="username">Username</label>
+            <input class="form-control" id="username" name="username" value="{{ username }}" required autofocus
+              pattern="[A-Za-z0-9_.\-]+" />
+            <div class="form-text">Letters, numbers, and _ - . only.</div>
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="password">Password</label>
+            <input class="form-control" id="password" name="password" type="password" minlength="8" required />
+            <div class="form-text">At least 8 characters.</div>
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="basePerson">Your base person</label>
+            <select class="selectpicker w-100" id="basePerson" name="base_person" data-live-search="true"
+              data-width="100%" title="— none —">
+              {% for p in people %}
+              <option value="{{ p.id }}" data-tokens="{{ p.name }}{% if !p.detail.is_empty() %} {{ p.detail }}{% endif %}">
+                {{ p.name }}{% if !p.detail.is_empty() %} (b. {{ p.detail }}){% endif %}
+              </option>
+              {% endfor %}
+            </select>
+            <div class="form-text">The person your tree view is centered on. You can change this later.</div>
+          </div>
+          <button class="btn btn-primary w-100" type="submit">Create my account</button>
+        </form>
+      </div>
+    </div>
+  </div>
+</div>

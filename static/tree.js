@@ -760,9 +760,14 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
 
   // Toolbar & Zoom Listeners
-  starterSelect.addEventListener("changed.bs.select", (e) =>
-    setStarter(e.target.value, true),
-  );
+  // Note: bootstrap-select emits "changed.bs.select" through jQuery.trigger,
+  // which does NOT reach native addEventListener listeners — bind via jQuery.
+  $(starterSelect).on("changed.bs.select", (e) => {
+    const v = e.target.value;
+    // setStarter syncs the widget back ("val"), which can re-fire this event;
+    // ignore no-op echoes to avoid a render loop.
+    if (v && v !== starterId) setStarter(v, true);
+  });
   document
     .getElementById("expand-all-btn")
     .addEventListener("click", expandAllConnected);

@@ -176,5 +176,8 @@ pub struct AdminTpl<'a> {
     pub flash: Option<String>,
     pub error: Option<String>,
     pub users: Vec<(i64, String, String, bool, Option<String>)>,
+    pub invites: Vec<(String, String, bool, String)>,
     pub people: Vec<IndRef>,
 }
+
+

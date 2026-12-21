@@ -134,6 +134,66 @@
 </div>
 
 <div class="card p-4 mt-3">
+  <h2 class="h6 mb-3">Invite links</h2>
+  <p class="text-body-secondary small">
+    Invite links let new people create their own account (editor or viewer
+    access only). Share the link; revoke it any time to stop new sign-ups.
+  </p>
+  {% if !invites.is_empty() %}
+  <div class="table-responsive mb-3">
+    <table class="table table-sm align-middle">
+      <thead>
+        <tr>
+          <th>Link</th>
+          <th>Role</th>
+          <th>Status</th>
+          <th class="text-end">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for (token, role, revoked, _created) in invites %}
+        <tr>
+          <td><code class="small user-select-all" title="{{ token }}">/invite/{{ token }}</code></td>
+          <td>
+            {% if role == "editor" %}<span class="badge text-bg-primary">editor</span>{% else %}<span
+              class="badge text-bg-secondary">{{ role }}</span>{% endif %}
+          </td>
+          <td>
+            {% if *revoked %}<span class="badge text-bg-light">revoked</span>{% else %}<span
+              class="badge text-bg-success">active</span>{% endif %}
+          </td>
+          <td class="text-end">
+            {% if !*revoked %}
+            <button class="btn btn-sm btn-outline-secondary me-1 copy-invite" type="button"
+              data-url="/invite/{{ token }}" title="Copy link">Copy</button>
+            <form class="d-inline" method="post" action="/admin/invites/revoke"
+              data-confirm="Revoke this invite link? The link will stop working immediately.">
+              <input type="hidden" name="token" value="{{ token }}" />
+              <button class="btn btn-sm btn-outline-danger" type="submit">Revoke</button>
+            </form>
+            {% else %}—{% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+  <form method="post" action="/admin/invites" class="row g-2 align-items-end">
+    <div class="col-auto">
+      <label class="form-label" for="inviteRole">Role granted by new links</label>
+      <select class="form-select" id="inviteRole" name="role">
+        <option value="viewer" selected>viewer (read-only)</option>
+        <option value="editor">editor (can change the tree)</option>
+      </select>
+    </div>
+    <div class="col-auto">
+      <button class="btn btn-primary" type="submit">Create invite link</button>
+    </div>
+  </form>
+</div>
+
+<div class="card p-4 mt-3">
   <h2 class="h6 mb-1">Download GEDCOM</h2>
   <p class="text-body-secondary small mb-3">
     Download the current GEDCOM file. This will not affect the existing tree.

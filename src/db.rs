@@ -95,6 +95,17 @@ impl Db {
         sqlx::query("CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)")
             .execute(&pool)
             .await?;
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS invite_links (
+                token TEXT PRIMARY KEY,
+                role TEXT NOT NULL,
+                created_by INTEGER,
+                created_at TEXT NOT NULL,
+                revoked INTEGER NOT NULL DEFAULT 0
+             )",
+        )
+        .execute(&pool)
+        .await?;
         let db = Arc::new(Self {
             pool,
             argon2: Arc::new(Argon2::new(
@@ -331,6 +342,70 @@ impl Db {
             .await?;
         Ok(())
     }
+
+    // ------------------------------------------------------------ invite links
+
+    /// Create an invite link with the given role (editor or viewer only).
+    pub async fn create_invite_link(
+        &self,
+        role: Role,
+        created_by: i64,
+    ) -> anyhow::Result<(String, Role)> {
+        if role == Role::Admin {
+            anyhow::bail!("invite links cannot grant admin");
+        }
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        sqlx::query(
+            "INSERT INTO invite_links (token, role, created_by, created_at, revoked)
+             VALUES (?, ?, ?, ?, 0)",
+        )
+        .bind(&token)
+        .bind(role.as_str())
+        .bind(created_by)
+        .bind(Utc::now().to_rfc3339())
+        .execute(&self.pool)
+        .await?;
+        Ok((token, role))
+    }
+
+    /// Revoke one or all invite links. Returns the number of rows affected.
+    pub async fn revoke_invite_links(&self, tokens: &[String]) -> anyhow::Result<u64> {
+        if tokens.is_empty() {
+            let res = sqlx::query("UPDATE invite_links SET revoked = 1 WHERE revoked = 0")
+                .execute(&self.pool)
+                .await?;
+            return Ok(res.rows_affected());
+        }
+        let mut n = 0;
+        for t in tokens {
+            let res = sqlx::query("UPDATE invite_links SET revoked = 1 WHERE token = ? AND revoked = 0")
+                .bind(t)
+                .execute(&self.pool)
+                .await?;
+            n += res.rows_affected();
+        }
+        Ok(n)
+    }
+
+    /// Look up a live (non-revoked) invite link's role.
+    pub async fn invite_role(&self, token: &str) -> anyhow::Result<Option<Role>> {
+        let row: Option<(String,)> = sqlx::query_as(
+            "SELECT role FROM invite_links WHERE token = ? AND revoked = 0",
+        )
+        .bind(token)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.and_then(|(r,)| Role::parse(&r)))
+    }
+
+    /// (token, role, revoked, created_at)
+    pub async fn list_invites(&self) -> anyhow::Result<Vec<(String, String, bool, String)>> {
+        Ok(sqlx::query_as(
+            "SELECT token, role, revoked, created_at FROM invite_links ORDER BY created_at DESC",
+        )
+        .fetch_all(&self.pool)
+        .await?)
+    }
 }
 #[cfg(test)]
 mod tests {
@@ -371,5 +446,24 @@ mod tests {
         assert_eq!(sess.username, "admin");
         db.delete_session(&token).await.unwrap();
         assert!(db.session(&token).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn invite_links_create_revoke() {
+        let db = Db::connect(&tmp_db_path("invite")).await.unwrap();
+        // Admin role is not allowed.
+        assert!(db.create_invite_link(Role::Admin, 1).await.is_err());
+        let (token, role) = db.create_invite_link(Role::Editor, 1).await.unwrap();
+        assert_eq!(role, Role::Editor);
+        assert_eq!(db.invite_role(&token).await.unwrap(), Some(Role::Editor));
+        // Listing shows it.
+        let invites = db.list_invites().await.unwrap();
+        assert_eq!(invites.len(), 1);
+        assert!(!invites[0].2); // not revoked
+        // Revoking removes it from live lookups.
+        assert_eq!(db.revoke_invite_links(&[token.clone()]).await.unwrap(), 1);
+        assert_eq!(db.invite_role(&token).await.unwrap(), None);
+        // Revoking again affects nothing.
+        assert_eq!(db.revoke_invite_links(&[token]).await.unwrap(), 0);
     }
 }

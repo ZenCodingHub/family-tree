@@ -1342,6 +1342,7 @@ async fn admin_render(
     error: Option<String>,
 ) -> AppResult<Response> {
     let users = state.db.list_users().await.unwrap_or_default();
+    let invites = state.db.list_invites().await.unwrap_or_default();
     let tree = state.store.tree().await;
     let people = all_people_refs(&tree);
     let body = AdminTpl {
@@ -1349,6 +1350,7 @@ async fn admin_render(
         flash,
         error,
         users,
+        invites,
         people,
     }
     .render()
@@ -1504,6 +1506,230 @@ async fn admin_reset_password(
         (None, Some("No such user.".to_string()))
     };
     admin_render(&state, &session, flash, error).await
+}
+
+#[derive(serde::Deserialize)]
+struct CreateInviteForm {
+    role: String,
+}
+
+/// Admin creates an invite link (editor or viewer only). The flash carries
+/// the full join URL so it can be shared immediately.
+async fn admin_create_invite(
+    State(state): State<AppState>,
+    ext: axum::http::Extensions,
+    Form(form): Form<CreateInviteForm>,
+) -> AppResult<Response> {
+    let session = ext_session(&ext)?;
+    require_admin(&session)?;
+    let Some(role) = Role::parse(&form.role) else {
+        return admin_render(&state, &session, None, Some("Invalid role.".to_string())).await;
+    };
+    if role == Role::Admin {
+        return admin_render(
+            &state,
+            &session,
+            None,
+            Some("Invite links can only grant editor or viewer access.".to_string()),
+        )
+        .await;
+    }
+    let (token, _) = state.db.create_invite_link(role, session.user_id).await?;
+    admin_render(
+        &state,
+        &session,
+        Some(format!(
+            "Invite link created ({}) — share: /invite/{token}", role.as_str()
+        )),
+        None,
+    )
+    .await
+}
+
+#[derive(serde::Deserialize)]
+struct RevokeInviteForm {
+    token: String,
+}
+
+/// Revoke a single invite link by token.
+async fn admin_revoke_invite(
+    State(state): State<AppState>,
+    ext: axum::http::Extensions,
+    Form(form): Form<RevokeInviteForm>,
+) -> AppResult<Response> {
+    let session = ext_session(&ext)?;
+    require_admin(&session)?;
+    let n = state.db.revoke_invite_links(&[form.token.trim().to_string()]).await?;
+    let (flash, error) = if n > 0 {
+        (Some("Invite link revoked.".into()), None)
+    } else {
+        (None, Some("No such active invite link.".to_string()))
+    };
+    admin_render(&state, &session, flash, error).await
+}
+
+// ---------------------------------------------------------------- invite signup (public)
+
+#[derive(Template)]
+#[template(path = "invite.html")]
+struct InviteSignupTpl {
+    token: String,
+    role_label: &'static str,
+    error: Option<String>,
+    username: String,
+    people: Vec<IndRef>,
+}
+
+fn render_invite_page(
+    token: &str,
+    role_label: &'static str,
+    error: Option<String>,
+    username: &str,
+    people: &[IndRef],
+) -> Response {
+    let tpl = InviteSignupTpl {
+        token: token.to_string(),
+        role_label,
+        error,
+        username: username.to_string(),
+        people: people.to_vec(),
+    };
+    let body = match tpl.render() {
+        Ok(body) => body,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+    let (status, html) = Layout::render_anonymous("", "", false, "Join", body, None);
+    html_response(status, html)
+}
+
+/// GET /invite/{token} — public sign-up page for a valid, live invite link.
+async fn invite_signup_page(State(state): State<AppState>, Path(token): Path<String>) -> Response {
+    let token = token.trim().to_string();
+    match state.db.invite_role(&token).await {
+        Ok(Some(role)) => {
+            let role_label = if role.can_edit() { "editor" } else { "viewer" };
+            let tree = state.store.tree().await;
+            render_invite_page(&token, role_label, None, "", &all_people_refs(&tree))
+        }
+        _ => (StatusCode::NOT_FOUND, "Invalid or expired invite link.").into_response(),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct InviteSignupForm {
+    token: String,
+    username: String,
+    password: String,
+    #[serde(default)]
+    base_person: String,
+}
+
+/// POST /invite/{token} — validate username/password/base person, create the
+/// account with the invite's role (forced password change), then sign them in.
+async fn invite_signup_submit(
+    State(state): State<AppState>,
+    Path(_token): Path<String>,
+    Form(form): Form<InviteSignupForm>,
+) -> Response {
+    let token = form.token.trim().to_string();
+    let Some(role) = state.db.invite_role(&token).await.unwrap_or(None) else {
+        return (StatusCode::NOT_FOUND, "Invalid or expired invite link.").into_response();
+    };
+    let role_label = if role.can_edit() { "editor" } else { "viewer" };
+    let tree = state.store.tree().await;
+    let people_list = all_people_refs(&tree);
+
+    let username = form.username.trim().to_string();
+    if username.is_empty()
+        || !username
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
+    {
+        return render_invite_page(
+            &token,
+            role_label,
+            Some("Username must be alphanumeric (or _ - .).".into()),
+            &username,
+            &people_list,
+        );
+    }
+    if form.password.len() < 8 {
+        return render_invite_page(
+            &token,
+            role_label,
+            Some("Password must be at least 8 characters.".into()),
+            &username,
+            &people_list,
+        );
+    }
+
+    // Resolve the requested base person; unknown ids are rejected.
+    let bp = form.base_person.trim().trim_matches('@').to_string();
+    if !bp.is_empty() && tree.ind(&bp).is_none() {
+        return render_invite_page(
+            &token,
+            role_label,
+            Some("Unknown base person.".into()),
+            &username,
+            &people_list,
+        );
+    }
+
+    match state
+        .db
+        .create_user(
+            &username,
+            &form.password,
+            role,
+            true,
+            if bp.is_empty() { None } else { Some(bp.as_str()) },
+        )
+        .await
+    {
+        Ok(true) => {
+            tracing::info!("new user '{username}' signed up via invite link");
+            match state.db.authenticate(&username, &form.password).await {
+                Ok(Some(session)) => match state.db.create_session(session.user_id).await {
+                    Ok(sess_token) => {
+                        let mut resp = Redirect::to("/account/settings").into_response();
+                        resp.headers_mut().insert(
+                            header::SET_COOKIE,
+                            header::HeaderValue::from_str(&set_cookie(&sess_token, Some(14 * 24 * 3600)))
+                                .expect("valid cookie"),
+                        );
+                        resp
+                    }
+                    Err(e) => (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("Account created but sign-in failed: {e}"),
+                    ).into_response(),
+                },
+                _ => {
+                    // Sign-in did not resolve; still tell them the account exists.
+                    let (_, html) = Layout::render_anonymous(
+                        "",
+                        "",
+                        false,
+                        "Sign in",
+                        "<div class=\"card p-4\"><p>Your account was created. <a href=\"/login\">Log in</a> with your new credentials.</p></div>".to_string(),
+                        None,
+                    );
+                    html_response(StatusCode::OK, html)
+                }
+            }
+        }
+        Ok(false) => render_invite_page(
+            &token,
+            role_label,
+            Some(format!("Username '{username}' is already taken.")),
+            &username,
+            &people_list,
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Could not create account: {e}"),
+        ).into_response(),
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -2179,6 +2405,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/admin/users", post(admin_create_user))
         .route("/admin/users/delete", post(admin_delete_user))
         .route("/admin/users/password", post(admin_reset_password))
+        .route("/admin/invites", post(admin_create_invite))
+        .route("/admin/invites/revoke", post(admin_revoke_invite))
         .route("/admin/gedcom", post(admin_import_gedcom))
         .route("/admin/gedcom/clear", post(admin_clear_tree))
         .route("/admin/gedcom", get(download_gedcom))
@@ -2190,6 +2418,7 @@ async fn main() -> anyhow::Result<()> {
 
     let app = Router::new()
         .route("/login", get(login_page).post(login_submit))
+        .route("/invite/{token}", get(invite_signup_page).post(invite_signup_submit))
         .route("/logout", get(logout))
         .route("/healthz", get(health))
         .merge(protected)
