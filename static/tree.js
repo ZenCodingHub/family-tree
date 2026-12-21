@@ -618,15 +618,18 @@ document.addEventListener("DOMContentLoaded", async () => {
         };
         drawLine(pCenterX, pStartY, pCenterX, busY, 2, LINE_COLOR, trunkMeta);
 
-        // Per-child connectors: each child gets ONE dedicated elbow running
-        // down from the bus level, bending horizontally toward its card, then
-        // meeting the card's top edge. Every segment belongs to exactly one
-        // child, so the hover glow traces precisely that child's link instead
-        // of sweeping horizontally through all of them. Siblings get slightly
-        // staggered bend heights so their horizontals never stack on one line.
+        // Per-child connectors: each child gets ONE dedicated orthogonal
+        // elbow — a short vertical stub from the bus level, a horizontal leg
+        // toward its card, then a vertical drop meeting the card's top edge.
+        // Every segment belongs to exactly one child, so the hover glow traces
+        // precisely that child's link. Children are routed by distance from
+        // the trunk: the farther a child sits from pCenterX, the shallower its
+        // horizontal leg. That keeps horizontals strictly above the drop
+        // columns of nearer siblings, so connectors never cross; collinear
+        // stub overlaps along the trunk read as one continuous bus instead.
         const sortedIdx = g.cPositions
-          .map((c, i) => ({ c, i }))
-          .sort((a, b) => a.c.x - b.c.x);
+          .map((c, i) => ({ c, i, dx: Math.abs(c.x + CARD_W / 2 - pCenterX) }))
+          .sort((a, b) => b.dx - a.dx);
         sortedIdx.forEach(({ c, i }, rank) => {
           const cx = c.x + CARD_W / 2;
           const childMeta = {
@@ -638,10 +641,13 @@ document.addEventListener("DOMContentLoaded", async () => {
             // Child sits directly under the trunk: plain vertical drop.
             drawLine(cx, busY, cx, c.y, 2, LINE_COLOR, childMeta);
           } else {
-            const room = Math.max(10, c.y - busY);
-            const bendY = busY + Math.min(room * 0.55, 18 + rank * 7);
+            // Deeper ranks (nearer children) bend lower, clamped above the card.
+            const bendY = Math.min(
+              busY + 12 + rank * 9,
+              c.y - 10,
+            );
             drawPath(
-              `M ${pCenterX} ${busY} L ${cx} ${bendY} L ${cx} ${c.y}`,
+              `M ${pCenterX} ${busY} L ${pCenterX} ${bendY} L ${cx} ${bendY} L ${cx} ${c.y}`,
               2,
               LINE_COLOR,
               childMeta,
