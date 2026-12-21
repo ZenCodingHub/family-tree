@@ -19,6 +19,22 @@ def abort(message):
     sys.exit(1)
 
 
+def get_changelog(previous_tag):
+    """Generate a changelog from commits since the previous release."""
+    revision = f"{previous_tag}..HEAD" if previous_tag else "HEAD"
+
+    commits = git(
+        "log",
+        revision,
+        "--pretty=format:%s",
+    ).splitlines()
+
+    if not commits:
+        return ""
+
+    return "\n".join(f"  • {commit}" for commit in commits)
+
+
 def main():
     # Verify repository and branch
     try:
@@ -33,7 +49,9 @@ def main():
     if git("status", "--porcelain"):
         abort("Working tree is not clean. Commit or stash your changes first.")
 
+    # Fetch latest main and tags
     print("Fetching latest main and tags...")
+
     try:
         git("fetch", "origin", "main", "--tags")
     except subprocess.CalledProcessError as e:
@@ -47,11 +65,18 @@ def main():
         abort("Local main does not match origin/main. Pull or push your changes first.")
 
     # Find latest semantic version
-    tags = git("tag", "--list", "v*", "--sort=-version:refname").splitlines()
+    tags = git(
+        "tag",
+        "--list",
+        "v*",
+        "--sort=-version:refname",
+    ).splitlines()
 
     versions = []
+
     for tag in tags:
         match = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", tag)
+
         if match:
             versions.append(tuple(map(int, match.groups())))
 
@@ -80,47 +105,55 @@ def main():
 
     new_tag = f"v{major}.{minor}.{patch}"
 
-    # Find commits since the previous release
-    previous_tag = git(
-        "describe",
-        "--tags",
-        "--abbrev=0",
-        "--match=v[0-9]*",
-        "HEAD",
-    ) if versions else None
+    # Get previous semantic version tag
+    previous_tag = None
 
-    if previous_tag:
-        changelog = git(
-            "log",
-            f"{previous_tag}..HEAD",
-            "--pretty=format:- %s",
-        )
-    else:
-        changelog = git(
-            "log",
-            "--pretty=format:- %s",
+    if versions:
+        previous_tag = next(
+            (
+                tag
+                for tag in tags
+                if re.fullmatch(r"v\d+\.\d+\.\d+", tag)
+                and tuple(map(int, re.fullmatch(
+                    r"v(\d+)\.(\d+)\.(\d+)", tag
+                ).groups())) == current
+            ),
+            None,
         )
 
+    # Generate release message
     default_message = f"Release {new_tag}"
 
+    changelog = get_changelog(previous_tag)
+
     if changelog:
-        default_message += f"\n\nChanges:\n{changelog}"
+        default_message += (
+            "\n\n"
+            "What's Changed\n"
+            "──────────────\n"
+            f"{changelog}"
+        )
 
     print(f"\nProposed release: {new_tag}")
     print(f"Commit: {git('rev-parse', '--short', 'HEAD')}")
 
-    message = input(
-        f"\nRelease message [{default_message}]: "
-    ).strip() or default_message
+    print(f"\nRelease message:\n{default_message}")
 
-    print(f"Message: {message}")
+    message = input("\nPress Enter to use this message, or enter a custom message: ").strip()
 
+    if not message:
+        message = default_message
+
+    print(f"\nFinal release message:\n\n{message}")
+
+    # Confirm release
     confirm = input("\nCreate and push this tag? [y/N]: ").strip().lower()
 
     if confirm not in ("y", "yes"):
         print("Release cancelled.")
         return
 
+    # Create and push annotated tag
     try:
         git("tag", "-a", new_tag, "-m", message)
         git("push", "origin", new_tag)
