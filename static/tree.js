@@ -10,674 +10,821 @@ const GEN_GAP = 128; // Extra vertical headroom so staggered family buses never 
 const LINE_COLOR = "#8b8578";
 
 document.addEventListener("DOMContentLoaded", async () => {
-    let res;
-    try {
-        res = await fetch("/tree/full");
-    } catch (err) {
-        console.error("Failed to load /tree/full", err);
-        return;
-    }
-    if (!res.ok) {
-        console.error("GET /tree/full failed:", res.status);
-        return;
-    }
-    const rawData = await res.json();
+  let res;
+  try {
+    res = await fetch("/tree/full");
+  } catch (err) {
+    console.error("Failed to load /tree/full", err);
+    return;
+  }
+  if (!res.ok) {
+    console.error("GET /tree/full failed:", res.status);
+    return;
+  }
+  const rawData = await res.json();
 
+  // =========================================================================
+  // 2. Graph Indexing & Styling Helpers
+  // =========================================================================
+  const nodeMap = new Map();
+  const familiesMap = new Map();
+  const linkedIds = new Set();
+  const parentsMap = new Map();
+  const childrenMap = new Map();
+  const spousesMap = new Map();
 
-    // =========================================================================
-    // 2. Graph Indexing & Styling Helpers
-    // =========================================================================
-    const nodeMap = new Map();
-    const familiesMap = new Map();
-    const linkedIds = new Set();
-    const parentsMap = new Map();
-    const childrenMap = new Map();
-    const spousesMap = new Map();
+  rawData.nodes.forEach((n) => {
+    nodeMap.set(n.id, { ...n, missing: false });
+    familiesMap.set(n.id, new Set());
+    parentsMap.set(n.id, new Set());
+    childrenMap.set(n.id, new Set());
+    spousesMap.set(n.id, new Set());
+  });
 
-    rawData.nodes.forEach(n => {
-        nodeMap.set(n.id, { ...n, missing: false });
-        familiesMap.set(n.id, new Set());
-        parentsMap.set(n.id, new Set());
-        childrenMap.set(n.id, new Set());
-        spousesMap.set(n.id, new Set());
+  rawData.relationships.forEach((r) => {
+    linkedIds.add(r.a);
+    linkedIds.add(r.b);
+    [r.a, r.b].forEach((id) => {
+      if (!nodeMap.has(id)) {
+        nodeMap.set(id, {
+          id,
+          name: id,
+          sex: "U",
+          birth: "",
+          age: "",
+          deceased: false,
+          married: false,
+          link: "",
+          missing: true,
+        });
+      }
+      if (!familiesMap.has(id)) familiesMap.set(id, new Set());
+      if (!parentsMap.has(id)) parentsMap.set(id, new Set());
+      if (!childrenMap.has(id)) childrenMap.set(id, new Set());
+      if (!spousesMap.has(id)) spousesMap.set(id, new Set());
+      if (r.family_id) familiesMap.get(id).add(r.family_id);
     });
 
-    rawData.relationships.forEach(r => {
-        linkedIds.add(r.a);
-        linkedIds.add(r.b);
-        [r.a, r.b].forEach(id => {
-            if (!nodeMap.has(id)) {
-                nodeMap.set(id, {
-                    id, name: id, sex: "U", birth: "", age: "",
-                    deceased: false, married: false, link: "", missing: true
-                });
-            }
-            if (!familiesMap.has(id)) familiesMap.set(id, new Set());
-            if (!parentsMap.has(id)) parentsMap.set(id, new Set());
-            if (!childrenMap.has(id)) childrenMap.set(id, new Set());
-            if (!spousesMap.has(id)) spousesMap.set(id, new Set());
-            if (r.family_id) familiesMap.get(id).add(r.family_id);
-        });
+    if (r.kind === "spouse_of") {
+      spousesMap.get(r.a).add(r.b);
+      spousesMap.get(r.b).add(r.a);
+    } else if (r.kind === "parent_of") {
+      childrenMap.get(r.a).add(r.b);
+      parentsMap.get(r.b).add(r.a);
+    }
+  });
 
-        if (r.kind === "spouse_of") {
-            spousesMap.get(r.a).add(r.b);
-            spousesMap.get(r.b).add(r.a);
-        } else if (r.kind === "parent_of") {
-            childrenMap.get(r.a).add(r.b);
-            parentsMap.get(r.b).add(r.a);
-        }
+  const unlinkedNodes = rawData.nodes.filter((n) => !linkedIds.has(n.id));
+
+  function getAccentColor(d) {
+    if (d.missing) return "#a8a29e";
+    if (d.sex === "M") return "#4a7c9b";
+    if (d.sex === "F") return "#b86b77";
+    if (d.sex === "X") return "#7d5ba6"; // non-binary: purple
+    return "#3b7a2a"; // unknown: green
+  }
+
+  function getAvatarBg(d) {
+    if (d.missing) return "#f5f5f4";
+    if (d.sex === "M") return "#e6eff5";
+    if (d.sex === "F") return "#f6e7ea";
+    if (d.sex === "X") return "#efe9f6";
+    return "#eef4ec";
+  }
+
+  const PERSON_SILHOUETTE =
+    "M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z";
+  const UNKNOWN_OUTLINE = "M9.09 9a3 3 0 015.83 1c0 2-3 3-3 3m.08 4h.01";
+
+  // Filled person silhouette for M/F/X; stroked question-mark outline for unknown/missing.
+  function getSilhouettePath(sex) {
+    return sex === "M" || sex === "F" || sex === "X"
+      ? PERSON_SILHOUETTE
+      : UNKNOWN_OUTLINE;
+  }
+
+  // Non-unknown sexes render as a solid filled silhouette.
+  function isFilledSilhouette(sex) {
+    return sex === "M" || sex === "F" || sex === "X";
+  }
+
+  function getDatesLine(d) {
+    if (d.missing) return d.id;
+    const parts = [];
+    if (d.birth) parts.push(d.birth);
+    if (d.age) parts.push(`age ${d.age}`);
+    if (d.deceased) parts.push("Dec.");
+    return parts.length ? parts.join(" · ") : d.id;
+  }
+
+  // =========================================================================
+  // 3. DOM References (Initialized Before Render)
+  // =========================================================================
+  const container = document.getElementById("tree-container");
+  const starterSelect = document.getElementById("starter-select");
+  const starterIdInput = document.getElementById("starter-id-input");
+  const searchInput = document.getElementById("search-input");
+  const clearSearchBtn = document.getElementById("clear-search-btn");
+  const sidebar = document.getElementById("profile-sidebar");
+  const drawer = document.getElementById("unlinked-drawer");
+  const unlinkedGrid = document.getElementById("unlinked-grid");
+
+  // Sort for starter dropdown (and fallback starter selection)
+  const allSortedNodes = Array.from(nodeMap.values()).sort((a, b) => {
+    if (a.missing !== b.missing) return a.missing ? 1 : -1;
+    return a.name.localeCompare(b.name);
+  });
+
+  // Starter ID: URL (?id=...), else the base person injected by the server,
+  // else first sorted node.
+  const urlParams = new URLSearchParams(window.location.search);
+  const requestedId = urlParams.get("id");
+  const cfg = document.getElementById("tree-config");
+  const windowBasePersonId = cfg ? cfg.dataset.basePerson || "" : "";
+  const defaultStarterId =
+    requestedId && nodeMap.has(requestedId)
+      ? requestedId
+      : windowBasePersonId && nodeMap.has(windowBasePersonId)
+        ? windowBasePersonId
+        : allSortedNodes[0].id;
+  let starterId = defaultStarterId;
+  let visibleIds = new Set([starterId]);
+  let currentSidebarId = null;
+  let hoveredPersonId = null;
+
+  // Populate Starter ID dropdown
+  allSortedNodes.forEach((p) => {
+    const opt = document.createElement("option");
+    opt.value = p.id;
+    opt.textContent = p.missing
+      ? `${p.id} (Placeholder)`
+      : `${p.name} (${p.id})`;
+    if (p.id === starterId) opt.selected = true;
+    starterSelect.appendChild(opt);
+  });
+
+  // =========================================================================
+  // 4. D3 SVG Setup, Layout & Hover Glow Logic
+  // =========================================================================
+  const svg = d3.select("#tree-svg");
+  const rootG = svg.append("g");
+
+  const zoom = d3
+    .zoom()
+    .scaleExtent([0.25, 2.2])
+    .on("zoom", (event) => {
+      rootG.attr("transform", event.transform);
     });
 
-    const unlinkedNodes = rawData.nodes.filter(n => !linkedIds.has(n.id));
+  svg.call(zoom);
 
-    function getAccentColor(d) {
-        if (d.missing) return "#a8a29e";
-        if (d.sex === "M") return "#4a7c9b";
-        if (d.sex === "F") return "#b86b77";
-        if (d.sex === "X") return "#7d5ba6"; // non-binary: purple
-        return "#3b7a2a"; // unknown: green
+  const defs = svg.append("defs");
+  defs
+    .append("filter")
+    .attr("id", "card-shadow")
+    .attr("x", "-10%")
+    .attr("y", "-10%")
+    .attr("width", "120%")
+    .attr("height", "130%")
+    .append("feDropShadow")
+    .attr("dx", 0)
+    .attr("dy", 2)
+    .attr("stdDeviation", 4)
+    .attr("flood-color", "#1c1917")
+    .attr("flood-opacity", 0.08);
+
+  const genLabelGroup = rootG.append("g").attr("class", "gen-labels");
+  const lineGroup = rootG.append("g").attr("class", "connectors");
+  const cardGroup = rootG.append("g").attr("class", "cards");
+  let cards = cardGroup.selectAll("g.person-card");
+
+  function applyHoverGlow(personId) {
+    hoveredPersonId = personId;
+    const lines = lineGroup.selectAll("line.connector-line");
+
+    if (!personId) {
+      lines
+        .classed("dimmed", false)
+        .classed("glow-parent", false)
+        .classed("glow-child", false)
+        .classed("glow-spouse", false);
+      return;
     }
 
-    function getAvatarBg(d) {
-        if (d.missing) return "#f5f5f4";
-        if (d.sex === "M") return "#e6eff5";
-        if (d.sex === "F") return "#f6e7ea";
-        if (d.sex === "X") return "#efe9f6";
-        return "#eef4ec";
-    }
+    const parents = parentsMap.get(personId) || new Set();
+    const children = childrenMap.get(personId) || new Set();
+    const spouses = spousesMap.get(personId) || new Set();
 
-    const PERSON_SILHOUETTE =
-        "M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z";
-    const UNKNOWN_OUTLINE =
-        "M9.09 9a3 3 0 015.83 1c0 2-3 3-3 3m.08 4h.01";
+    lines.each(function () {
+      const el = d3.select(this);
+      const kind = el.attr("data-kind");
+      const pIds = (el.attr("data-parents") || "").split(",").filter(Boolean);
+      const cIds = (el.attr("data-children") || "").split(",").filter(Boolean);
+      const sIds = (el.attr("data-spouses") || "").split(",").filter(Boolean);
 
-    // Filled person silhouette for M/F/X; stroked question-mark outline for unknown/missing.
-    function getSilhouettePath(sex) {
-        return (sex === "M" || sex === "F" || sex === "X") ? PERSON_SILHOUETTE : UNKNOWN_OUTLINE;
-    }
+      let glowClass = null;
+      if (kind === "spouse") {
+        if (
+          sIds.includes(personId) ||
+          spouses.has(sIds[0]) ||
+          spouses.has(sIds[1])
+        ) {
+          if (sIds.includes(personId)) glowClass = "glow-spouse";
+        }
+      } else if (kind === "parent-bus") {
+        // Hovering a child: glow lines connecting its parents to it
+        if (cIds.includes(personId)) glowClass = "glow-parent";
+        // Hovering a parent: glow lines connecting it to its children
+        else if (pIds.includes(personId)) glowClass = "glow-child";
+      }
 
-    // Non-unknown sexes render as a solid filled silhouette.
-    function isFilledSilhouette(sex) {
-        return sex === "M" || sex === "F" || sex === "X";
-    }
+      el.classed("glow-parent", glowClass === "glow-parent")
+        .classed("glow-child", glowClass === "glow-child")
+        .classed("glow-spouse", glowClass === "glow-spouse")
+        .classed("dimmed", !glowClass);
+    });
+  }
 
-    function getDatesLine(d) {
-        if (d.missing) return d.id;
-        const parts = [];
-        if (d.birth) parts.push(d.birth);
-        if (d.age) parts.push(`age ${d.age}`);
-        if (d.deceased) parts.push("Dec.");
-        return parts.length ? parts.join(" · ") : d.id;
-    }
+  function setStarter(id, fit = true) {
+    if (!nodeMap.has(id)) return;
+    starterId = id;
+    visibleIds = new Set([starterId]);
+    starterSelect.value = starterId;
+    starterIdInput.value = "";
+    renderTree(fit);
+  }
 
-    // =========================================================================
-    // 3. DOM References (Initialized Before Render)
-    // =========================================================================
-    const container = document.getElementById("tree-container");
-    const starterSelect = document.getElementById("starter-select");
-    const starterIdInput = document.getElementById("starter-id-input");
-    const searchInput = document.getElementById("search-input");
-    const clearSearchBtn = document.getElementById("clear-search-btn");
-    const sidebar = document.getElementById("profile-sidebar");
-    const drawer = document.getElementById("unlinked-drawer");
-    const unlinkedGrid = document.getElementById("unlinked-grid");
+  function expandGroup(id, group) {
+    const targetSet =
+      group === "parents"
+        ? parentsMap.get(id)
+        : group === "spouses"
+          ? spousesMap.get(id)
+          : childrenMap.get(id);
+    if (!targetSet || targetSet.size === 0) return;
 
-    // Sort for starter dropdown (and fallback starter selection)
-    const allSortedNodes = Array.from(nodeMap.values()).sort((a, b) => {
-        if (a.missing !== b.missing) return a.missing ? 1 : -1;
-        return a.name.localeCompare(b.name);
+    let allVisible = true;
+    targetSet.forEach((nid) => {
+      if (!visibleIds.has(nid)) allVisible = false;
     });
 
-    // Starter ID: URL (?id=...), else the base person injected by the server,
-    // else first sorted node.
-    const urlParams = new URLSearchParams(window.location.search);
-    const requestedId = urlParams.get("id");
-    const cfg = document.getElementById("tree-config");
-    const windowBasePersonId = cfg ? (cfg.dataset.basePerson || "") : "";
-    const defaultStarterId = (requestedId && nodeMap.has(requestedId))
-        ? requestedId
-        : ((windowBasePersonId && nodeMap.has(windowBasePersonId)) ? windowBasePersonId : allSortedNodes[0].id);
-    let starterId = defaultStarterId;
-    let visibleIds = new Set([starterId]);
-    let currentSidebarId = null;
-    let hoveredPersonId = null;
+    if (allVisible) {
+      targetSet.forEach((nid) => {
+        if (nid !== starterId) visibleIds.delete(nid);
+      });
+    } else {
+      targetSet.forEach((nid) => visibleIds.add(nid));
+    }
+    renderTree(false);
+  }
 
-    // Populate Starter ID dropdown
-    allSortedNodes.forEach(p => {
-        const opt = document.createElement("option");
-        opt.value = p.id;
-        opt.textContent = p.missing ? `${p.id} (Placeholder)` : `${p.name} (${p.id})`;
-        if (p.id === starterId) opt.selected = true;
-        starterSelect.appendChild(opt);
+  function expandAllConnected() {
+    const queue = [starterId];
+    const visited = new Set([starterId]);
+    while (queue.length) {
+      const cur = queue.shift();
+      const neighbors = [
+        ...(parentsMap.get(cur) || []),
+        ...(spousesMap.get(cur) || []),
+        ...(childrenMap.get(cur) || []),
+      ];
+      neighbors.forEach((n) => {
+        if (!visited.has(n)) {
+          visited.add(n);
+          queue.push(n);
+        }
+      });
+    }
+    visibleIds = visited;
+    renderTree(true);
+  }
+
+  function computeRelativeLayout() {
+    const genMap = new Map();
+    genMap.set(starterId, 0);
+    const queue = [starterId];
+
+    while (queue.length) {
+      const cur = queue.shift();
+      const g = genMap.get(cur);
+
+      (parentsMap.get(cur) || []).forEach((p) => {
+        if (visibleIds.has(p) && !genMap.has(p)) {
+          genMap.set(p, g - 1);
+          queue.push(p);
+        }
+      });
+      (spousesMap.get(cur) || []).forEach((s) => {
+        if (visibleIds.has(s) && !genMap.has(s)) {
+          genMap.set(s, g);
+          queue.push(s);
+        }
+      });
+      (childrenMap.get(cur) || []).forEach((c) => {
+        if (visibleIds.has(c) && !genMap.has(c)) {
+          genMap.set(c, g + 1);
+          queue.push(c);
+        }
+      });
+    }
+
+    visibleIds.forEach((id) => {
+      if (!genMap.has(id)) genMap.set(id, 0);
     });
 
-    // =========================================================================
-    // 4. D3 SVG Setup, Layout & Hover Glow Logic
-    // =========================================================================
-    const svg = d3.select("#tree-svg");
-    const rootG = svg.append("g");
+    const minGen = Math.min(...Array.from(genMap.values()));
+    const layers = new Map();
+    genMap.forEach((g, id) => {
+      const ng = g - minGen;
+      if (!layers.has(ng)) layers.set(ng, []);
+      layers.get(ng).push(id);
+    });
 
-    const zoom = d3.zoom()
-        .scaleExtent([0.25, 2.2])
-        .on("zoom", (event) => {
-            rootG.attr("transform", event.transform);
+    const posMap = new Map();
+    const sortedGens = Array.from(layers.keys()).sort((a, b) => a - b);
+
+    sortedGens.forEach((ng) => {
+      const ids = layers.get(ng);
+      const ordered = [];
+      const placed = new Set();
+
+      ids.forEach((id) => {
+        if (placed.has(id)) return;
+        ordered.push(id);
+        placed.add(id);
+        (spousesMap.get(id) || []).forEach((s) => {
+          if (ids.includes(s) && !placed.has(s)) {
+            ordered.push(s);
+            placed.add(s);
+          }
         });
+      });
 
-    svg.call(zoom);
+      let totalW = 0;
+      ordered.forEach((id, idx) => {
+        totalW += CARD_W;
+        if (idx < ordered.length - 1) {
+          const nextId = ordered[idx + 1];
+          totalW += spousesMap.get(id)?.has(nextId) ? SPOUSE_GAP : SIBLING_GAP;
+        }
+      });
 
-    const defs = svg.append("defs");
-    defs.append("filter")
-        .attr("id", "card-shadow")
-        .attr("x", "-10%").attr("y", "-10%")
-        .attr("width", "120%").attr("height", "130%")
-        .append("feDropShadow")
-        .attr("dx", 0).attr("dy", 2)
-        .attr("stdDeviation", 4)
-        .attr("flood-color", "#1c1917")
-        .attr("flood-opacity", 0.08);
+      let curX = -totalW / 2;
+      const y = ng * (CARD_H + GEN_GAP);
+      ordered.forEach((id, idx) => {
+        posMap.set(id, { x: curX, y, gen: ng + 1 });
+        curX += CARD_W;
+        if (idx < ordered.length - 1) {
+          const nextId = ordered[idx + 1];
+          curX += spousesMap.get(id)?.has(nextId) ? SPOUSE_GAP : SIBLING_GAP;
+        }
+      });
+    });
 
-    const genLabelGroup = rootG.append("g").attr("class", "gen-labels");
-    const lineGroup = rootG.append("g").attr("class", "connectors");
-    const cardGroup = rootG.append("g").attr("class", "cards");
-    let cards = cardGroup.selectAll("g.person-card");
+    return { posMap, sortedGens };
+  }
 
-    function applyHoverGlow(personId) {
-        hoveredPersonId = personId;
-        const lines = lineGroup.selectAll("line.connector-line");
+  function drawLine(x1, y1, x2, y2, strokeWidth, color, meta) {
+    lineGroup
+      .append("line")
+      .attr("class", "connector-line")
+      .attr("x1", x1)
+      .attr("y1", y1)
+      .attr("x2", x2)
+      .attr("y2", y2)
+      .attr("stroke", color)
+      .attr("stroke-width", strokeWidth)
+      .attr("stroke-linecap", "round")
+      .attr("data-kind", meta.kind)
+      .attr("data-parents", (meta.parents || []).join(","))
+      .attr("data-children", (meta.children || []).join(","))
+      .attr("data-spouses", (meta.spouses || []).join(","));
+  }
 
-        if (!personId) {
-            lines.classed("dimmed", false)
-                .classed("glow-parent", false)
-                .classed("glow-child", false)
-                .classed("glow-spouse", false);
-            return;
+  function addExpandBadge(parentG, cx, cy, label, onClickFn) {
+    const w = Math.max(38, label.length * 6.5 + 14);
+    const b = parentG
+      .append("g")
+      .attr("class", "expand-badge")
+      .attr("transform", `translate(${cx}, ${cy})`)
+      .on("click", (event) => {
+        event.stopPropagation();
+        onClickFn();
+      });
+    b.append("rect")
+      .attr("x", -w / 2)
+      .attr("y", -10)
+      .attr("width", w)
+      .attr("height", 20)
+      .attr("rx", 10)
+      .attr("fill", "#ffffff")
+      .attr("stroke", "#3b7a2a")
+      .attr("stroke-width", 1.5);
+    b.append("text")
+      .attr("text-anchor", "middle")
+      .attr("dominant-baseline", "central")
+      .attr("font-size", "10px")
+      .attr("font-weight", "600")
+      .attr("fill", "#3b7a2a")
+      .text(label);
+  }
+
+  function renderTree(shouldFit = true) {
+    genLabelGroup.selectAll("*").remove();
+    lineGroup.selectAll("*").remove();
+    cardGroup.selectAll("*").remove();
+
+    const { posMap, sortedGens } = computeRelativeLayout();
+    const positionedNodes = [];
+    posMap.forEach((pos, id) => {
+      const node = nodeMap.get(id);
+      if (!node) return;
+      const badge = id === starterId ? "Starter" : `Gen ${pos.gen}`;
+      positionedNodes.push({
+        ...node,
+        x: pos.x,
+        y: pos.y,
+        gen: pos.gen,
+        badge,
+      });
+    });
+
+    const minX = positionedNodes.length
+      ? Math.min(...positionedNodes.map((d) => d.x))
+      : 0;
+    sortedGens.forEach((ng) => {
+      const y = ng * (CARD_H + GEN_GAP) + CARD_H / 2;
+      genLabelGroup
+        .append("text")
+        .attr("x", minX - 48)
+        .attr("y", y)
+        .attr("text-anchor", "end")
+        .attr("dominant-baseline", "central")
+        .attr("font-size", "11px")
+        .attr("font-weight", "700")
+        .attr("fill", "#a8a29e")
+        .text(`GEN ${ng + 1}`);
+    });
+
+    document.getElementById("header-stats").textContent =
+      `Showing ${positionedNodes.length} of ${nodeMap.size} people · ${sortedGens.length} generation${sortedGens.length === 1 ? "" : "s"}`;
+
+    // Spouse connector lines
+    const drawnSpouses = new Set();
+    rawData.relationships.forEach((r) => {
+      if (r.kind !== "spouse_of") return;
+      if (!posMap.has(r.a) || !posMap.has(r.b)) return;
+      const pa = posMap.get(r.a);
+      const pb = posMap.get(r.b);
+      const key = [r.a, r.b].sort().join("|");
+      if (drawnSpouses.has(key)) return;
+      drawnSpouses.add(key);
+
+      const left = pa.x < pb.x ? pa : pb;
+      const right = pa.x < pb.x ? pb : pa;
+      const yMid = left.y + CARD_H / 2;
+      const meta = { kind: "spouse", spouses: [r.a, r.b] };
+      drawLine(
+        left.x + CARD_W,
+        yMid - 2.5,
+        right.x,
+        yMid - 2.5,
+        1.8,
+        "#b86b77",
+        meta,
+      );
+      drawLine(
+        left.x + CARD_W,
+        yMid + 2.5,
+        right.x,
+        yMid + 2.5,
+        1.8,
+        "#b86b77",
+        meta,
+      );
+    });
+
+    // Group visible parent_of edges by family unit
+    const familyGroups = new Map();
+    rawData.relationships.forEach((r) => {
+      if (r.kind !== "parent_of") return;
+      if (!posMap.has(r.a) || !posMap.has(r.b)) return;
+      const famKey = r.family_id || `P_${r.a}`;
+      if (!familyGroups.has(famKey)) {
+        familyGroups.set(famKey, { parents: new Set(), children: new Set() });
+      }
+      familyGroups.get(famKey).parents.add(r.a);
+      familyGroups.get(famKey).children.add(r.b);
+    });
+
+    // Bucket by generation transition & stagger bus Y coordinates
+    const rowBuckets = new Map();
+    familyGroups.forEach((group, famKey) => {
+      const parentIds = Array.from(group.parents);
+      const childIds = Array.from(group.children);
+      const pPositions = parentIds.map((id) => posMap.get(id));
+      const cPositions = childIds.map((id) => posMap.get(id));
+      const parentGen = Math.max(...pPositions.map((p) => p.gen));
+      const childGen = Math.min(...cPositions.map((c) => c.gen));
+      const bucketKey = `${parentGen}->${childGen}`;
+      if (!rowBuckets.has(bucketKey)) rowBuckets.set(bucketKey, []);
+      rowBuckets
+        .get(bucketKey)
+        .push({ famKey, parentIds, childIds, pPositions, cPositions });
+    });
+
+    rowBuckets.forEach((groups) => {
+      groups.sort(
+        (a, b) =>
+          Math.min(...a.pPositions.map((p) => p.x)) -
+          Math.min(...b.pPositions.map((p) => p.x)),
+      );
+      const count = groups.length;
+      groups.forEach((g, idx) => {
+        const pBottomY = Math.max(...g.pPositions.map((p) => p.y + CARD_H));
+        const cTopY = Math.min(...g.cPositions.map((c) => c.y));
+        const pCenterX =
+          g.pPositions.length >= 2
+            ? (Math.min(...g.pPositions.map((p) => p.x)) +
+                Math.max(...g.pPositions.map((p) => p.x + CARD_W))) /
+              2
+            : g.pPositions[0].x + CARD_W / 2;
+        const pStartY =
+          g.pPositions.length >= 2
+            ? g.pPositions[0].y + CARD_H / 2 + 2.5
+            : pBottomY;
+
+        const gapSpan = Math.max(24, cTopY - pBottomY);
+        const busY = pBottomY + ((idx + 1) / (count + 1)) * gapSpan;
+
+        const meta = {
+          kind: "parent-bus",
+          parents: g.parentIds,
+          children: g.childIds,
+        };
+        drawLine(pCenterX, pStartY, pCenterX, busY, 2, LINE_COLOR, meta);
+
+        const childCenters = g.cPositions.map((c) => c.x + CARD_W / 2);
+        const minBusX = Math.min(pCenterX, ...childCenters);
+        const maxBusX = Math.max(pCenterX, ...childCenters);
+
+        if (maxBusX > minBusX) {
+          drawLine(minBusX, busY, maxBusX, busY, 2, LINE_COLOR, meta);
         }
 
-        const parents = parentsMap.get(personId) || new Set();
-        const children = childrenMap.get(personId) || new Set();
-        const spouses = spousesMap.get(personId) || new Set();
-
-        lines.each(function () {
-            const el = d3.select(this);
-            const kind = el.attr("data-kind");
-            const pIds = (el.attr("data-parents") || "").split(",").filter(Boolean);
-            const cIds = (el.attr("data-children") || "").split(",").filter(Boolean);
-            const sIds = (el.attr("data-spouses") || "").split(",").filter(Boolean);
-
-            let glowClass = null;
-            if (kind === "spouse") {
-                if (sIds.includes(personId) || spouses.has(sIds[0]) || spouses.has(sIds[1])) {
-                    if (sIds.includes(personId)) glowClass = "glow-spouse";
-                }
-            } else if (kind === "parent-bus") {
-                // Hovering a child: glow lines connecting its parents to it
-                if (cIds.includes(personId)) glowClass = "glow-parent";
-                // Hovering a parent: glow lines connecting it to its children
-                else if (pIds.includes(personId)) glowClass = "glow-child";
-            }
-
-            el.classed("glow-parent", glowClass === "glow-parent")
-                .classed("glow-child", glowClass === "glow-child")
-                .classed("glow-spouse", glowClass === "glow-spouse")
-                .classed("dimmed", !glowClass);
+        g.cPositions.forEach((c, cIdx) => {
+          const childMeta = {
+            kind: "parent-bus",
+            parents: g.parentIds,
+            children: [g.childIds[cIdx]],
+          };
+          drawLine(
+            c.x + CARD_W / 2,
+            busY,
+            c.x + CARD_W / 2,
+            c.y,
+            2,
+            LINE_COLOR,
+            childMeta,
+          );
         });
-    }
+      });
+    });
 
-    function setStarter(id, fit = true) {
-        if (!nodeMap.has(id)) return;
-        starterId = id;
-        visibleIds = new Set([starterId]);
-        starterSelect.value = starterId;
-        starterIdInput.value = "";
-        renderTree(fit);
-    }
+    // Render Person Cards
+    cards = cardGroup
+      .selectAll("g.person-card")
+      .data(positionedNodes, (d) => d.id)
+      .join("g")
+      .attr(
+        "class",
+        (d) => `person-card ${d.id === starterId ? "is-starter" : ""}`,
+      )
+      .attr("data-id", (d) => d.id)
+      .attr("transform", (d) => `translate(${d.x}, ${d.y})`)
+      .on("mouseenter", (event, d) => applyHoverGlow(d.id))
+      .on("mouseleave", () => applyHoverGlow(null))
+      .on("click", (event, d) => {
+        event.stopPropagation();
+        openProfile(d.id);
+      });
 
-    function expandGroup(id, group) {
-        const targetSet = group === "parents" ? parentsMap.get(id)
-            : group === "spouses" ? spousesMap.get(id)
-                : childrenMap.get(id);
-        if (!targetSet || targetSet.size === 0) return;
+    cards
+      .append("rect")
+      .attr("class", "card-bg")
+      .attr("width", CARD_W)
+      .attr("height", CARD_H)
+      .attr("rx", 10)
+      .attr("fill", (d) => (d.missing ? "#fafaf9" : "#ffffff"))
+      .attr("stroke", (d) => (d.missing ? "#a8a29e" : "#e5e1d8"))
+      .attr("stroke-width", 1.5)
+      .attr("stroke-dasharray", (d) => (d.missing ? "5,3" : null))
+      .attr("filter", "url(#card-shadow)");
 
-        let allVisible = true;
-        targetSet.forEach(nid => {
-            if (!visibleIds.has(nid)) allVisible = false;
-        });
+    cards
+      .append("rect")
+      .attr("x", 0)
+      .attr("y", 0)
+      .attr("width", 6)
+      .attr("height", CARD_H)
+      .attr("rx", 3)
+      .attr("fill", (d) => getAccentColor(d));
 
-        if (allVisible) {
-            targetSet.forEach(nid => {
-                if (nid !== starterId) visibleIds.delete(nid);
-            });
-        } else {
-            targetSet.forEach(nid => visibleIds.add(nid));
-        }
-        renderTree(false);
-    }
+    cards
+      .append("circle")
+      .attr("cx", 34)
+      .attr("cy", CARD_H / 2)
+      .attr("r", 20)
+      .attr("fill", (d) => getAvatarBg(d))
+      .attr("stroke", (d) => getAccentColor(d))
+      .attr("stroke-width", 1.5);
 
-    function expandAllConnected() {
-        const queue = [starterId];
-        const visited = new Set([starterId]);
-        while (queue.length) {
-            const cur = queue.shift();
-            const neighbors = [
-                ...(parentsMap.get(cur) || []),
-                ...(spousesMap.get(cur) || []),
-                ...(childrenMap.get(cur) || [])
-            ];
-            neighbors.forEach(n => {
-                if (!visited.has(n)) {
-                    visited.add(n);
-                    queue.push(n);
-                }
-            });
-        }
-        visibleIds = visited;
-        renderTree(true);
-    }
+    cards
+      .append("svg")
+      .attr("x", 22)
+      .attr("y", CARD_H / 2 - 12)
+      .attr("width", 24)
+      .attr("height", 24)
+      .attr("viewBox", "0 0 24 24")
+      .append("path")
+      .attr("d", (d) => getSilhouettePath(d.sex))
+      .attr("fill", (d) =>
+        isFilledSilhouette(d.sex) ? getAccentColor(d) : "none",
+      )
+      .attr("stroke", (d) =>
+        isFilledSilhouette(d.sex) ? "none" : getAccentColor(d),
+      )
+      .attr("stroke-width", 2)
+      .attr("stroke-linecap", "round");
 
-    function computeRelativeLayout() {
-        const genMap = new Map();
-        genMap.set(starterId, 0);
-        const queue = [starterId];
+    cards
+      .append("text")
+      .attr("x", 64)
+      .attr("y", 30)
+      .attr("font-size", "13px")
+      .attr("font-weight", "700")
+      .attr("fill", (d) => (d.missing ? "#57534e" : "#1c1917"))
+      .text((d) =>
+        d.missing
+          ? "Unknown / Placeholder"
+          : d.name.length > 19
+            ? d.name.slice(0, 18) + "…"
+            : d.name,
+      );
 
-        while (queue.length) {
-            const cur = queue.shift();
-            const g = genMap.get(cur);
+    cards
+      .append("text")
+      .attr("x", 64)
+      .attr("y", 49)
+      .attr("font-size", "11px")
+      .attr("fill", "#78716c")
+      .text((d) => getDatesLine(d));
 
-            (parentsMap.get(cur) || []).forEach(p => {
-                if (visibleIds.has(p) && !genMap.has(p)) {
-                    genMap.set(p, g - 1);
-                    queue.push(p);
-                }
-            });
-            (spousesMap.get(cur) || []).forEach(s => {
-                if (visibleIds.has(s) && !genMap.has(s)) {
-                    genMap.set(s, g);
-                    queue.push(s);
-                }
-            });
-            (childrenMap.get(cur) || []).forEach(c => {
-                if (visibleIds.has(c) && !genMap.has(c)) {
-                    genMap.set(c, g + 1);
-                    queue.push(c);
-                }
-            });
-        }
+    const badgeG = cards.append("g").attr("transform", "translate(64, 58)");
+    badgeG
+      .append("rect")
+      .attr("width", (d) => d.badge.length * 6.2 + 14)
+      .attr("height", 16)
+      .attr("rx", 8)
+      .attr("fill", (d) => (d.id === starterId ? "#3b7a2a" : "#f0f5ee"))
+      .attr("stroke", (d) => (d.id === starterId ? "#2c5d1f" : "#d1e2cc"));
+    badgeG
+      .append("text")
+      .attr("x", (d) => (d.badge.length * 6.2 + 14) / 2)
+      .attr("y", 8.5)
+      .attr("text-anchor", "middle")
+      .attr("dominant-baseline", "central")
+      .attr("font-size", "9.5px")
+      .attr("font-weight", "600")
+      .attr("fill", (d) => (d.id === starterId ? "#ffffff" : "#3b7a2a"))
+      .text((d) => d.badge);
 
-        visibleIds.forEach(id => {
-            if (!genMap.has(id)) genMap.set(id, 0);
-        });
+    cards.each(function (d) {
+      const g = d3.select(this);
+      const hiddenParents = Array.from(parentsMap.get(d.id) || []).filter(
+        (id) => !visibleIds.has(id),
+      ).length;
+      const hiddenSpouses = Array.from(spousesMap.get(d.id) || []).filter(
+        (id) => !visibleIds.has(id),
+      ).length;
+      const hiddenChildren = Array.from(childrenMap.get(d.id) || []).filter(
+        (id) => !visibleIds.has(id),
+      ).length;
 
-        const minGen = Math.min(...Array.from(genMap.values()));
-        const layers = new Map();
-        genMap.forEach((g, id) => {
-            const ng = g - minGen;
-            if (!layers.has(ng)) layers.set(ng, []);
-            layers.get(ng).push(id);
-        });
-
-        const posMap = new Map();
-        const sortedGens = Array.from(layers.keys()).sort((a, b) => a - b);
-
-        sortedGens.forEach(ng => {
-            const ids = layers.get(ng);
-            const ordered = [];
-            const placed = new Set();
-
-            ids.forEach(id => {
-                if (placed.has(id)) return;
-                ordered.push(id);
-                placed.add(id);
-                (spousesMap.get(id) || []).forEach(s => {
-                    if (ids.includes(s) && !placed.has(s)) {
-                        ordered.push(s);
-                        placed.add(s);
-                    }
-                });
-            });
-
-            let totalW = 0;
-            ordered.forEach((id, idx) => {
-                totalW += CARD_W;
-                if (idx < ordered.length - 1) {
-                    const nextId = ordered[idx + 1];
-                    totalW += spousesMap.get(id)?.has(nextId) ? SPOUSE_GAP : SIBLING_GAP;
-                }
-            });
-
-            let curX = -totalW / 2;
-            const y = ng * (CARD_H + GEN_GAP);
-            ordered.forEach((id, idx) => {
-                posMap.set(id, { x: curX, y, gen: ng + 1 });
-                curX += CARD_W;
-                if (idx < ordered.length - 1) {
-                    const nextId = ordered[idx + 1];
-                    curX += spousesMap.get(id)?.has(nextId) ? SPOUSE_GAP : SIBLING_GAP;
-                }
-            });
-        });
-
-        return { posMap, sortedGens };
-    }
-
-    function drawLine(x1, y1, x2, y2, strokeWidth, color, meta) {
-        lineGroup.append("line")
-            .attr("class", "connector-line")
-            .attr("x1", x1).attr("y1", y1)
-            .attr("x2", x2).attr("y2", y2)
-            .attr("stroke", color)
-            .attr("stroke-width", strokeWidth)
-            .attr("stroke-linecap", "round")
-            .attr("data-kind", meta.kind)
-            .attr("data-parents", (meta.parents || []).join(","))
-            .attr("data-children", (meta.children || []).join(","))
-            .attr("data-spouses", (meta.spouses || []).join(","));
-    }
-
-    function addExpandBadge(parentG, cx, cy, label, onClickFn) {
-        const w = Math.max(38, label.length * 6.5 + 14);
-        const b = parentG.append("g")
-            .attr("class", "expand-badge")
-            .attr("transform", `translate(${cx}, ${cy})`)
-            .on("click", (event) => {
-                event.stopPropagation();
-                onClickFn();
-            });
-        b.append("rect")
-            .attr("x", -w / 2).attr("y", -10)
-            .attr("width", w).attr("height", 20)
-            .attr("rx", 10)
-            .attr("fill", "#ffffff")
-            .attr("stroke", "#3b7a2a")
-            .attr("stroke-width", 1.5);
-        b.append("text")
-            .attr("text-anchor", "middle")
-            .attr("dominant-baseline", "central")
-            .attr("font-size", "10px")
-            .attr("font-weight", "600")
-            .attr("fill", "#3b7a2a")
-            .text(label);
-    }
-
-    function renderTree(shouldFit = true) {
-        genLabelGroup.selectAll("*").remove();
-        lineGroup.selectAll("*").remove();
-        cardGroup.selectAll("*").remove();
-
-        const { posMap, sortedGens } = computeRelativeLayout();
-        const positionedNodes = [];
-        posMap.forEach((pos, id) => {
-            const node = nodeMap.get(id);
-            if (!node) return;
-            const badge = id === starterId ? "Starter" : `Gen ${pos.gen}`;
-            positionedNodes.push({ ...node, x: pos.x, y: pos.y, gen: pos.gen, badge });
-        });
-
-        const minX = positionedNodes.length ? Math.min(...positionedNodes.map(d => d.x)) : 0;
-        sortedGens.forEach(ng => {
-            const y = ng * (CARD_H + GEN_GAP) + CARD_H / 2;
-            genLabelGroup.append("text")
-                .attr("x", minX - 48)
-                .attr("y", y)
-                .attr("text-anchor", "end")
-                .attr("dominant-baseline", "central")
-                .attr("font-size", "11px")
-                .attr("font-weight", "700")
-                .attr("fill", "#a8a29e")
-                .text(`GEN ${ng + 1}`);
-        });
-
-        document.getElementById("header-stats").textContent =
-            `Showing ${positionedNodes.length} of ${nodeMap.size} people · ${sortedGens.length} generation${sortedGens.length === 1 ? "" : "s"}`;
-
-        // Spouse connector lines
-        const drawnSpouses = new Set();
-        rawData.relationships.forEach(r => {
-            if (r.kind !== "spouse_of") return;
-            if (!posMap.has(r.a) || !posMap.has(r.b)) return;
-            const pa = posMap.get(r.a);
-            const pb = posMap.get(r.b);
-            const key = [r.a, r.b].sort().join("|");
-            if (drawnSpouses.has(key)) return;
-            drawnSpouses.add(key);
-
-            const left = pa.x < pb.x ? pa : pb;
-            const right = pa.x < pb.x ? pb : pa;
-            const yMid = left.y + CARD_H / 2;
-            const meta = { kind: "spouse", spouses: [r.a, r.b] };
-            drawLine(left.x + CARD_W, yMid - 2.5, right.x, yMid - 2.5, 1.8, "#b86b77", meta);
-            drawLine(left.x + CARD_W, yMid + 2.5, right.x, yMid + 2.5, 1.8, "#b86b77", meta);
-        });
-
-        // Group visible parent_of edges by family unit
-        const familyGroups = new Map();
-        rawData.relationships.forEach(r => {
-            if (r.kind !== "parent_of") return;
-            if (!posMap.has(r.a) || !posMap.has(r.b)) return;
-            const famKey = r.family_id || `P_${r.a}`;
-            if (!familyGroups.has(famKey)) {
-                familyGroups.set(famKey, { parents: new Set(), children: new Set() });
-            }
-            familyGroups.get(famKey).parents.add(r.a);
-            familyGroups.get(famKey).children.add(r.b);
-        });
-
-        // Bucket by generation transition & stagger bus Y coordinates
-        const rowBuckets = new Map();
-        familyGroups.forEach((group, famKey) => {
-            const parentIds = Array.from(group.parents);
-            const childIds = Array.from(group.children);
-            const pPositions = parentIds.map(id => posMap.get(id));
-            const cPositions = childIds.map(id => posMap.get(id));
-            const parentGen = Math.max(...pPositions.map(p => p.gen));
-            const childGen = Math.min(...cPositions.map(c => c.gen));
-            const bucketKey = `${parentGen}->${childGen}`;
-            if (!rowBuckets.has(bucketKey)) rowBuckets.set(bucketKey, []);
-            rowBuckets.get(bucketKey).push({ famKey, parentIds, childIds, pPositions, cPositions });
-        });
-
-        rowBuckets.forEach((groups) => {
-            groups.sort((a, b) => Math.min(...a.pPositions.map(p => p.x)) - Math.min(...b.pPositions.map(p => p.x)));
-            const count = groups.length;
-            groups.forEach((g, idx) => {
-                const pBottomY = Math.max(...g.pPositions.map(p => p.y + CARD_H));
-                const cTopY = Math.min(...g.cPositions.map(c => c.y));
-                const pCenterX = g.pPositions.length >= 2
-                    ? (Math.min(...g.pPositions.map(p => p.x)) + Math.max(...g.pPositions.map(p => p.x + CARD_W))) / 2
-                    : g.pPositions[0].x + CARD_W / 2;
-                const pStartY = g.pPositions.length >= 2
-                    ? g.pPositions[0].y + CARD_H / 2 + 2.5
-                    : pBottomY;
-
-                const gapSpan = Math.max(24, cTopY - pBottomY);
-                const busY = pBottomY + ((idx + 1) / (count + 1)) * gapSpan;
-
-                const meta = { kind: "parent-bus", parents: g.parentIds, children: g.childIds };
-                drawLine(pCenterX, pStartY, pCenterX, busY, 2, LINE_COLOR, meta);
-
-                const childCenters = g.cPositions.map(c => c.x + CARD_W / 2);
-                const minBusX = Math.min(pCenterX, ...childCenters);
-                const maxBusX = Math.max(pCenterX, ...childCenters);
-
-                if (maxBusX > minBusX) {
-                    drawLine(minBusX, busY, maxBusX, busY, 2, LINE_COLOR, meta);
-                }
-
-                g.cPositions.forEach((c, cIdx) => {
-                    const childMeta = { kind: "parent-bus", parents: g.parentIds, children: [g.childIds[cIdx]] };
-                    drawLine(c.x + CARD_W / 2, busY, c.x + CARD_W / 2, c.y, 2, LINE_COLOR, childMeta);
-                });
-            });
-        });
-
-        // Render Person Cards
-        cards = cardGroup.selectAll("g.person-card")
-            .data(positionedNodes, d => d.id)
-            .join("g")
-            .attr("class", d => `person-card ${d.id === starterId ? "is-starter" : ""}`)
-            .attr("data-id", d => d.id)
-            .attr("transform", d => `translate(${d.x}, ${d.y})`)
-            .on("mouseenter", (event, d) => applyHoverGlow(d.id))
-            .on("mouseleave", () => applyHoverGlow(null))
-            .on("click", (event, d) => {
-                event.stopPropagation();
-                openProfile(d.id);
-            });
-
-        cards.append("rect")
-            .attr("class", "card-bg")
-            .attr("width", CARD_W)
-            .attr("height", CARD_H)
-            .attr("rx", 10)
-            .attr("fill", d => d.missing ? "#fafaf9" : "#ffffff")
-            .attr("stroke", d => d.missing ? "#a8a29e" : "#e5e1d8")
-            .attr("stroke-width", 1.5)
-            .attr("stroke-dasharray", d => d.missing ? "5,3" : null)
-            .attr("filter", "url(#card-shadow)");
-
-        cards.append("rect")
-            .attr("x", 0).attr("y", 0)
-            .attr("width", 6).attr("height", CARD_H)
-            .attr("rx", 3)
-            .attr("fill", d => getAccentColor(d));
-
-        cards.append("circle")
-            .attr("cx", 34).attr("cy", CARD_H / 2).attr("r", 20)
-            .attr("fill", d => getAvatarBg(d))
-            .attr("stroke", d => getAccentColor(d))
-            .attr("stroke-width", 1.5);
-
-        cards.append("svg")
-            .attr("x", 22).attr("y", CARD_H / 2 - 12)
-            .attr("width", 24).attr("height", 24)
-            .attr("viewBox", "0 0 24 24")
-            .append("path")
-            .attr("d", d => getSilhouettePath(d.sex))
-            .attr("fill", d => isFilledSilhouette(d.sex) ? getAccentColor(d) : "none")
-            .attr("stroke", d => isFilledSilhouette(d.sex) ? "none" : getAccentColor(d))
-            .attr("stroke-width", 2)
-            .attr("stroke-linecap", "round");
-
-        cards.append("text")
-            .attr("x", 64).attr("y", 30)
-            .attr("font-size", "13px").attr("font-weight", "700")
-            .attr("fill", d => d.missing ? "#57534e" : "#1c1917")
-            .text(d => d.missing ? "Unknown / Placeholder" : (d.name.length > 19 ? d.name.slice(0, 18) + "…" : d.name));
-
-        cards.append("text")
-            .attr("x", 64).attr("y", 49)
-            .attr("font-size", "11px").attr("fill", "#78716c")
-            .text(d => getDatesLine(d));
-
-        const badgeG = cards.append("g").attr("transform", "translate(64, 58)");
-        badgeG.append("rect")
-            .attr("width", d => d.badge.length * 6.2 + 14)
-            .attr("height", 16).attr("rx", 8)
-            .attr("fill", d => d.id === starterId ? "#3b7a2a" : "#f0f5ee")
-            .attr("stroke", d => d.id === starterId ? "#2c5d1f" : "#d1e2cc");
-        badgeG.append("text")
-            .attr("x", d => (d.badge.length * 6.2 + 14) / 2)
-            .attr("y", 8.5)
-            .attr("text-anchor", "middle")
-            .attr("dominant-baseline", "central")
-            .attr("font-size", "9.5px").attr("font-weight", "600")
-            .attr("fill", d => d.id === starterId ? "#ffffff" : "#3b7a2a")
-            .text(d => d.badge);
-
-        cards.each(function (d) {
-            const g = d3.select(this);
-            const hiddenParents = Array.from(parentsMap.get(d.id) || []).filter(id => !visibleIds.has(id)).length;
-            const hiddenSpouses = Array.from(spousesMap.get(d.id) || []).filter(id => !visibleIds.has(id)).length;
-            const hiddenChildren = Array.from(childrenMap.get(d.id) || []).filter(id => !visibleIds.has(id)).length;
-
-            if (hiddenParents > 0) {
-                addExpandBadge(g, CARD_W / 2, -12, `↑ +${hiddenParents}`, () => expandGroup(d.id, "parents"));
-            }
-            if (hiddenSpouses > 0) {
-                addExpandBadge(g, CARD_W + 18, CARD_H / 2, `♥ +${hiddenSpouses}`, () => expandGroup(d.id, "spouses"));
-            }
-            if (hiddenChildren > 0) {
-                addExpandBadge(g, CARD_W / 2, CARD_H + 12, `↓ +${hiddenChildren}`, () => expandGroup(d.id, "children"));
-            }
-        });
-
-        if (shouldFit) {
-            fitToScreen(true);
-        }
-        applySearch();
-        if (hoveredPersonId) applyHoverGlow(hoveredPersonId);
-    }
-
-    function fitToScreen(animate = true) {
-        const cw = container.clientWidth || window.innerWidth;
-        const ch = container.clientHeight || window.innerHeight;
-        const bounds = rootG.node().getBBox();
-        if (!bounds.width || !bounds.height) return;
-        const pad = 72;
-        const scale = Math.min(
-            (cw - pad * 2) / bounds.width,
-            (ch - pad * 2) / bounds.height,
-            1.15
+      if (hiddenParents > 0) {
+        addExpandBadge(g, CARD_W / 2, -12, `↑ +${hiddenParents}`, () =>
+          expandGroup(d.id, "parents"),
         );
-        const tx = (cw - bounds.width * scale) / 2 - bounds.x * scale;
-        const ty = (ch - bounds.height * scale) / 2 - bounds.y * scale;
-        const transform = d3.zoomIdentity.translate(tx, ty).scale(scale);
+      }
+      if (hiddenSpouses > 0) {
+        addExpandBadge(g, CARD_W + 18, CARD_H / 2, `♥ +${hiddenSpouses}`, () =>
+          expandGroup(d.id, "spouses"),
+        );
+      }
+      if (hiddenChildren > 0) {
+        addExpandBadge(g, CARD_W / 2, CARD_H + 12, `↓ +${hiddenChildren}`, () =>
+          expandGroup(d.id, "children"),
+        );
+      }
+    });
 
-        if (animate) {
-            svg.transition().duration(450).call(zoom.transform, transform);
-        } else {
-            svg.call(zoom.transform, transform);
-        }
+    if (shouldFit) {
+      fitToScreen(true);
     }
+    applySearch();
+    if (hoveredPersonId) applyHoverGlow(hoveredPersonId);
+  }
 
-    // Toolbar & Zoom Listeners
-    starterSelect.addEventListener("change", (e) => setStarter(e.target.value, true));
-    document.getElementById("start-id-btn").addEventListener("click", () => {
-        const val = starterIdInput.value.trim();
-        if (nodeMap.has(val)) setStarter(val, true);
-    });
-    starterIdInput.addEventListener("keydown", (e) => {
-        if (e.key === "Enter") {
-            const val = e.target.value.trim();
-            if (nodeMap.has(val)) setStarter(val, true);
-        }
-    });
-    document.getElementById("expand-all-btn").addEventListener("click", expandAllConnected);
-    document.getElementById("collapse-starter-btn").addEventListener("click", () => {
-        visibleIds = new Set([starterId]);
-        renderTree(false);
-    });
-    document.getElementById("top-reset-view-btn").addEventListener("click", () => fitToScreen(true));
-    document.getElementById("zoom-in-btn").addEventListener("click", () => svg.transition().duration(250).call(zoom.scaleBy, 1.25));
-    document.getElementById("zoom-out-btn").addEventListener("click", () => svg.transition().duration(250).call(zoom.scaleBy, 0.8));
-    document.getElementById("zoom-reset-btn").addEventListener("click", () => fitToScreen(true));
+  function fitToScreen(animate = true) {
+    const cw = container.clientWidth || window.innerWidth;
+    const ch = container.clientHeight || window.innerHeight;
+    const bounds = rootG.node().getBBox();
+    if (!bounds.width || !bounds.height) return;
+    const pad = 72;
+    const scale = Math.min(
+      (cw - pad * 2) / bounds.width,
+      (ch - pad * 2) / bounds.height,
+      1.15,
+    );
+    const tx = (cw - bounds.width * scale) / 2 - bounds.x * scale;
+    const ty = (ch - bounds.height * scale) / 2 - bounds.y * scale;
+    const transform = d3.zoomIdentity.translate(tx, ty).scale(scale);
 
-    // =========================================================================
-    // 5. Render Unlinked Individuals Drawer
-    // =========================================================================
-    document.getElementById("unlinked-count").textContent = unlinkedNodes.length;
-    document.getElementById("unlinked-btn-text").textContent = `Unlinked (${unlinkedNodes.length})`;
-
-    const toggleUnlinkedBtn = document.getElementById("toggle-unlinked-btn");
-    const collapseDrawerBtn = document.getElementById("collapse-drawer-btn");
-    const unlinkedDot = document.getElementById("unlinked-dot");
-    let drawerOpen = true;
-
-    // Hide the drawer and its toggle button entirely when nobody is unlinked.
-    if (unlinkedNodes.length === 0) {
-        drawer.classList.add("d-none");
-        toggleUnlinkedBtn.classList.add("d-none");
+    if (animate) {
+      svg.transition().duration(450).call(zoom.transform, transform);
+    } else {
+      svg.call(zoom.transform, transform);
     }
+  }
 
-    unlinkedNodes.forEach(person => {
-        const card = document.createElement("button");
-        card.type = "button";
-        card.dataset.id = person.id;
-        card.className = "unlinked-card ft-card";
+  // Toolbar & Zoom Listeners
+  starterSelect.addEventListener("change", (e) =>
+    setStarter(e.target.value, true),
+  );
+  document.getElementById("start-id-btn").addEventListener("click", () => {
+    const val = starterIdInput.value.trim();
+    if (nodeMap.has(val)) setStarter(val, true);
+  });
+  starterIdInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      const val = e.target.value.trim();
+      if (nodeMap.has(val)) setStarter(val, true);
+    }
+  });
+  document
+    .getElementById("expand-all-btn")
+    .addEventListener("click", expandAllConnected);
+  document
+    .getElementById("collapse-starter-btn")
+    .addEventListener("click", () => {
+      visibleIds = new Set([starterId]);
+      renderTree(false);
+    });
+  document
+    .getElementById("top-reset-view-btn")
+    .addEventListener("click", () => fitToScreen(true));
+  document
+    .getElementById("zoom-in-btn")
+    .addEventListener("click", () =>
+      svg.transition().duration(250).call(zoom.scaleBy, 1.25),
+    );
+  document
+    .getElementById("zoom-out-btn")
+    .addEventListener("click", () =>
+      svg.transition().duration(250).call(zoom.scaleBy, 0.8),
+    );
+  document
+    .getElementById("zoom-reset-btn")
+    .addEventListener("click", () => fitToScreen(true));
 
-        const accent = getAccentColor(person);
-        const avatarBg = getAvatarBg(person);
+  // =========================================================================
+  // 5. Render Unlinked Individuals Drawer
+  // =========================================================================
+  document.getElementById("unlinked-count").textContent = unlinkedNodes.length;
+  document.getElementById("unlinked-btn-text").textContent =
+    `Unlinked (${unlinkedNodes.length})`;
 
-        card.innerHTML = `
+  const toggleUnlinkedBtn = document.getElementById("toggle-unlinked-btn");
+  const collapseDrawerBtn = document.getElementById("collapse-drawer-btn");
+  const unlinkedDot = document.getElementById("unlinked-dot");
+  let drawerOpen = true;
+
+  // Hide the drawer and its toggle button entirely when nobody is unlinked.
+  if (unlinkedNodes.length === 0) {
+    drawer.classList.add("d-none");
+    toggleUnlinkedBtn.classList.add("d-none");
+  }
+
+  unlinkedNodes.forEach((person) => {
+    const card = document.createElement("button");
+    card.type = "button";
+    card.dataset.id = person.id;
+    card.className = "unlinked-card ft-card";
+
+    const accent = getAccentColor(person);
+    const avatarBg = getAvatarBg(person);
+
+    card.innerHTML = `
         <span class="ft-card-accent" style="background:${accent}"></span>
         <span class="ft-avatar-circle" style="width:36px;height:36px;background:${avatarBg};border-color:${accent}">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="${isFilledSilhouette(person.sex) ? accent : "none"}" stroke="${isFilledSilhouette(person.sex) ? "none" : accent}" stroke-width="2"><path d="${getSilhouettePath(person.sex)}" /></svg>
@@ -685,175 +832,232 @@ document.addEventListener("DOMContentLoaded", async () => {
         <span class="ft-card-main">
           <span class="ft-card-name-row">
             <span class="ft-card-name">${person.name}</span>
-            ${person.deceased ? '<span class="ft-badge-dec">Dec</span>' : ''}
+            ${person.deceased ? '<span class="ft-badge-dec">Dec</span>' : ""}
           </span>
           <span class="ft-card-dates">${getDatesLine(person)}</span>
         </span>
       `;
-        card.addEventListener("click", () => {
-            setStarter(person.id, true);
-            openProfile(person.id);
-        });
-        unlinkedGrid.appendChild(card);
+    card.addEventListener("click", () => {
+      setStarter(person.id, true);
+      openProfile(person.id);
     });
+    unlinkedGrid.appendChild(card);
+  });
 
-    function setDrawer(open) {
-        drawerOpen = open;
-        drawer.classList.toggle("d-none", !open);
-        toggleUnlinkedBtn.setAttribute("aria-expanded", String(open));
-        unlinkedDot.className = open ? "ft-dot ft-dot-green" : "ft-dot ft-dot-gray";
-        setTimeout(() => fitToScreen(true), 60);
+  function setDrawer(open) {
+    drawerOpen = open;
+    drawer.classList.toggle("d-none", !open);
+    toggleUnlinkedBtn.setAttribute("aria-expanded", String(open));
+    unlinkedDot.className = open ? "ft-dot ft-dot-green" : "ft-dot ft-dot-gray";
+    setTimeout(() => fitToScreen(true), 60);
+  }
+
+  toggleUnlinkedBtn.addEventListener("click", () => setDrawer(!drawerOpen));
+  collapseDrawerBtn.addEventListener("click", () => setDrawer(false));
+
+  // =========================================================================
+  // 6. Slide-Out Profile Sidebar
+  // =========================================================================
+  function openProfile(id) {
+    const person = nodeMap.get(id);
+    if (!person) return;
+    currentSidebarId = id;
+
+    sidebar.classList.remove("sidebar-hidden");
+
+    const editBtn = document.getElementById("sb-edit-btn");
+    if (editBtn) {
+      // Keep the edit link pointing at whoever's profile is open.
+      editBtn.href = "/p/" + encodeURIComponent(id) + "/edit";
     }
 
-    toggleUnlinkedBtn.addEventListener("click", () => setDrawer(!drawerOpen));
-    collapseDrawerBtn.addEventListener("click", () => setDrawer(false));
+    const accent = getAccentColor(person);
+    const avatarBg = getAvatarBg(person);
+    const sbAvatar = document.getElementById("sb-avatar");
+    sbAvatar.style.backgroundColor = avatarBg;
+    sbAvatar.style.borderColor = accent;
+    sbAvatar.innerHTML = `<svg width="28" height="28" viewBox="0 0 24 24" fill="${isFilledSilhouette(person.sex) ? accent : "none"}" stroke="${isFilledSilhouette(person.sex) ? "none" : accent}" stroke-width="2"><path d="${getSilhouettePath(person.sex)}" /></svg>`;
 
-    // =========================================================================
-    // 6. Slide-Out Profile Sidebar
-    // =========================================================================
-    function openProfile(id) {
-        const person = nodeMap.get(id);
-        if (!person) return;
-        currentSidebarId = id;
+    const sbName = document.getElementById("sb-name");
+    sbName.textContent = person.missing
+      ? "Unknown / Placeholder"
+      : person.name;
+    if (person.missing) {
+      // Placeholders have no profile page yet.
+      sbName.removeAttribute("href");
+      sbName.classList.add("text-body-secondary");
+    } else {
+      sbName.href = "/p/" + encodeURIComponent(id);
+      sbName.classList.remove("text-body-secondary");
+    }
+    document.getElementById("sb-id").textContent = person.id;
 
-        sidebar.classList.remove("sidebar-hidden");
+    const pCount = (parentsMap.get(id) || new Set()).size;
+    const sCount = (spousesMap.get(id) || new Set()).size;
+    const cCount = (childrenMap.get(id) || new Set()).size;
+    const expP = document.getElementById("sb-exp-parents");
+    const expS = document.getElementById("sb-exp-spouses");
+    const expC = document.getElementById("sb-exp-children");
+    expP.disabled = pCount === 0;
+    expS.disabled = sCount === 0;
+    expC.disabled = cCount === 0;
+    expP.textContent = pCount ? `↑ Parents (${pCount})` : "↑ Parents";
+    expS.textContent = sCount ? `♥ Spouse (${sCount})` : "♥ Spouse";
+    expC.textContent = cCount ? `↓ Children (${cCount})` : "↓ Children";
 
-        const editBtn = document.getElementById("sb-edit-btn");
-        if (editBtn) {
-            // Keep the edit link pointing at whoever's profile is open.
-            editBtn.href = "/p/" + encodeURIComponent(id) + "/edit";
-        }
+    const badges = document.getElementById("sb-badges");
+    badges.innerHTML = "";
+    if (person.deceased) {
+      badges.innerHTML += `<span class="ft-pill ft-pill-dark">Deceased</span>`;
+    } else if (person.missing) {
+      badges.innerHTML += `<span class="ft-pill ft-pill-amber">Placeholder</span>`;
+    } else {
+      badges.innerHTML += `<span class="ft-pill ft-pill-green">Living</span>`;
+    }
 
-        const accent = getAccentColor(person);
-        const avatarBg = getAvatarBg(person);
-        const sbAvatar = document.getElementById("sb-avatar");
-        sbAvatar.style.backgroundColor = avatarBg;
-        sbAvatar.style.borderColor = accent;
-        sbAvatar.innerHTML = `<svg width="28" height="28" viewBox="0 0 24 24" fill="${isFilledSilhouette(person.sex) ? accent : "none"}" stroke="${isFilledSilhouette(person.sex) ? "none" : accent}" stroke-width="2"><path d="${getSilhouettePath(person.sex)}" /></svg>`;
+    document
+      .getElementById("sb-missing-note")
+      .classList.toggle("d-none", !person.missing);
+    document.getElementById("sb-sex").textContent =
+      person.sex === "M"
+        ? "Male"
+        : person.sex === "F"
+          ? "Female"
+          : person.sex === "X"
+            ? "Non-binary"
+            : "Unknown";
+    document.getElementById("sb-birth").textContent = person.birth || "—";
+    document.getElementById("sb-age").textContent = person.age || "—";
+    document.getElementById("sb-status").textContent = person.missing
+      ? "Unknown"
+      : person.deceased
+        ? "Deceased"
+        : "Living";
+    document.getElementById("sb-married").textContent = person.missing
+      ? "Unknown"
+      : person.married
+        ? "Married"
+        : "Single / Unrecorded";
 
-        document.getElementById("sb-name").textContent = person.missing ? "Unknown / Placeholder" : person.name;
-        document.getElementById("sb-id").textContent = person.id;
+    const fams = Array.from(familiesMap.get(id) || []);
+    document.getElementById("sb-families").textContent = fams.length
+      ? fams.join(", ")
+      : "None";
 
-        const pCount = (parentsMap.get(id) || new Set()).size;
-        const sCount = (spousesMap.get(id) || new Set()).size;
-        const cCount = (childrenMap.get(id) || new Set()).size;
-        const expP = document.getElementById("sb-exp-parents");
-        const expS = document.getElementById("sb-exp-spouses");
-        const expC = document.getElementById("sb-exp-children");
-        expP.disabled = pCount === 0;
-        expS.disabled = sCount === 0;
-        expC.disabled = cCount === 0;
-        expP.textContent = pCount ? `↑ Parents (${pCount})` : "↑ Parents";
-        expS.textContent = sCount ? `♥ Spouse (${sCount})` : "♥ Spouse";
-        expC.textContent = cCount ? `↓ Children (${cCount})` : "↓ Children";
+    const parents = Array.from(parentsMap.get(id) || [])
+      .map((pid) => nodeMap.get(pid))
+      .filter(Boolean);
+    const spouses = Array.from(spousesMap.get(id) || [])
+      .map((sid) => nodeMap.get(sid))
+      .filter(Boolean);
+    const children = Array.from(childrenMap.get(id) || [])
+      .map((cid) => nodeMap.get(cid))
+      .filter(Boolean);
 
-        const badges = document.getElementById("sb-badges");
-        badges.innerHTML = "";
-        if (person.deceased) {
-            badges.innerHTML += `<span class="ft-pill ft-pill-dark">Deceased</span>`;
-        } else if (person.missing) {
-            badges.innerHTML += `<span class="ft-pill ft-pill-amber">Placeholder</span>`;
-        } else {
-            badges.innerHTML += `<span class="ft-pill ft-pill-green">Living</span>`;
-        }
-
-        document.getElementById("sb-missing-note").classList.toggle("d-none", !person.missing);
-        document.getElementById("sb-sex").textContent = person.sex === "M" ? "Male" : person.sex === "F" ? "Female" : person.sex === "X" ? "Non-binary" : "Unknown";
-        document.getElementById("sb-birth").textContent = person.birth || "—";
-        document.getElementById("sb-age").textContent = person.age || "—";
-        document.getElementById("sb-status").textContent = person.missing ? "Unknown" : (person.deceased ? "Deceased" : "Living");
-        document.getElementById("sb-married").textContent = person.missing ? "Unknown" : (person.married ? "Married" : "Single / Unrecorded");
-
-        const fams = Array.from(familiesMap.get(id) || []);
-        document.getElementById("sb-families").textContent = fams.length ? fams.join(", ") : "None";
-
-        const linkRow = document.getElementById("sb-link-row");
-        if (person.link) {
-            linkRow.classList.remove("d-none");
-            document.getElementById("sb-link").textContent = person.link;
-        } else {
-            linkRow.classList.add("d-none");
-        }
-
-        const parents = Array.from(parentsMap.get(id) || []).map(pid => nodeMap.get(pid)).filter(Boolean);
-        const spouses = Array.from(spousesMap.get(id) || []).map(sid => nodeMap.get(sid)).filter(Boolean);
-        const children = Array.from(childrenMap.get(id) || []).map(cid => nodeMap.get(cid)).filter(Boolean);
-
-        function fillList(listEl, items, emptyText) {
-            listEl.innerHTML = "";
-            if (!items.length) {
-                listEl.innerHTML = `<li class="ft-empty">${emptyText}</li>`;
-                return;
-            }
-            items.forEach(item => {
-                const li = document.createElement("li");
-                li.className = "ft-list-item";
-                li.innerHTML = `
+    function fillList(listEl, items, emptyText) {
+      listEl.innerHTML = "";
+      if (!items.length) {
+        listEl.innerHTML = `<li class="ft-empty">${emptyText}</li>`;
+        return;
+      }
+      items.forEach((item) => {
+        const li = document.createElement("li");
+        li.className = "ft-list-item";
+        li.innerHTML = `
             <span class="ft-list-name">${item.missing ? item.id : item.name}</span>
             <span class="ft-list-id">${item.id}</span>
           `;
-                li.addEventListener("click", () => {
-                    visibleIds.add(item.id);
-                    renderTree(false);
-                    openProfile(item.id);
-                });
-                listEl.appendChild(li);
-            });
-        }
-
-        fillList(document.getElementById("sb-parents"), parents, "No recorded parents");
-        fillList(document.getElementById("sb-spouses"), spouses, "No recorded spouses");
-        fillList(document.getElementById("sb-children"), children, "No recorded children");
+        li.addEventListener("click", () => {
+          visibleIds.add(item.id);
+          renderTree(false);
+          openProfile(item.id);
+        });
+        listEl.appendChild(li);
+      });
     }
 
-    document.getElementById("sb-make-starter-btn").addEventListener("click", () => {
-        if (currentSidebarId) setStarter(currentSidebarId, true);
-    });
-    document.getElementById("sb-exp-parents").addEventListener("click", () => {
-        if (currentSidebarId) { visibleIds.add(currentSidebarId); expandGroup(currentSidebarId, "parents"); }
-    });
-    document.getElementById("sb-exp-spouses").addEventListener("click", () => {
-        if (currentSidebarId) { visibleIds.add(currentSidebarId); expandGroup(currentSidebarId, "spouses"); }
-    });
-    document.getElementById("sb-exp-children").addEventListener("click", () => {
-        if (currentSidebarId) { visibleIds.add(currentSidebarId); expandGroup(currentSidebarId, "children"); }
-    });
-    document.getElementById("close-sidebar-btn").addEventListener("click", () => {
-        sidebar.classList.add("sidebar-hidden");
-    });
+    fillList(
+      document.getElementById("sb-parents"),
+      parents,
+      "No recorded parents",
+    );
+    fillList(
+      document.getElementById("sb-spouses"),
+      spouses,
+      "No recorded spouses",
+    );
+    fillList(
+      document.getElementById("sb-children"),
+      children,
+      "No recorded children",
+    );
+  }
 
-    // =========================================================================
-    // 7. Live Search & Highlight
-    // =========================================================================
-    function applySearch() {
-        const q = searchInput.value.trim().toLowerCase();
-        clearSearchBtn.classList.toggle("d-none", !q);
-
-        cards.each(function (d) {
-            const match = !q || d.name.toLowerCase().includes(q) || d.id.toLowerCase().includes(q);
-            d3.select(this)
-                .classed("highlighted", Boolean(q && match))
-                .classed("dimmed", Boolean(q && !match));
-        });
-
-        document.querySelectorAll(".unlinked-card").forEach(el => {
-            const p = nodeMap.get(el.dataset.id);
-            const match = !q || p.name.toLowerCase().includes(q) || p.id.toLowerCase().includes(q);
-            el.classList.toggle("search-hit", Boolean(q && match));
-            el.classList.toggle("search-miss", Boolean(q && !match));
-        });
+  document
+    .getElementById("sb-make-starter-btn")
+    .addEventListener("click", () => {
+      if (currentSidebarId) setStarter(currentSidebarId, true);
+    });
+  document.getElementById("sb-exp-parents").addEventListener("click", () => {
+    if (currentSidebarId) {
+      visibleIds.add(currentSidebarId);
+      expandGroup(currentSidebarId, "parents");
     }
+  });
+  document.getElementById("sb-exp-spouses").addEventListener("click", () => {
+    if (currentSidebarId) {
+      visibleIds.add(currentSidebarId);
+      expandGroup(currentSidebarId, "spouses");
+    }
+  });
+  document.getElementById("sb-exp-children").addEventListener("click", () => {
+    if (currentSidebarId) {
+      visibleIds.add(currentSidebarId);
+      expandGroup(currentSidebarId, "children");
+    }
+  });
+  document.getElementById("close-sidebar-btn").addEventListener("click", () => {
+    sidebar.classList.add("sidebar-hidden");
+  });
 
-    searchInput.addEventListener("input", applySearch);
-    clearSearchBtn.addEventListener("click", () => {
-        searchInput.value = "";
-        applySearch();
-        searchInput.focus();
+  // =========================================================================
+  // 7. Live Search & Highlight
+  // =========================================================================
+  function applySearch() {
+    const q = searchInput.value.trim().toLowerCase();
+    clearSearchBtn.classList.toggle("d-none", !q);
+
+    cards.each(function (d) {
+      const match =
+        !q ||
+        d.name.toLowerCase().includes(q) ||
+        d.id.toLowerCase().includes(q);
+      d3.select(this)
+        .classed("highlighted", Boolean(q && match))
+        .classed("dimmed", Boolean(q && !match));
     });
 
-    // Initial render
-    renderTree(false);
-    fitToScreen(false);
+    document.querySelectorAll(".unlinked-card").forEach((el) => {
+      const p = nodeMap.get(el.dataset.id);
+      const match =
+        !q ||
+        p.name.toLowerCase().includes(q) ||
+        p.id.toLowerCase().includes(q);
+      el.classList.toggle("search-hit", Boolean(q && match));
+      el.classList.toggle("search-miss", Boolean(q && !match));
+    });
+  }
 
-    window.addEventListener("resize", () => fitToScreen(false));
-}); 
+  searchInput.addEventListener("input", applySearch);
+  clearSearchBtn.addEventListener("click", () => {
+    searchInput.value = "";
+    applySearch();
+    searchInput.focus();
+  });
+
+  // Initial render
+  renderTree(false);
+  fitToScreen(false);
+
+  window.addEventListener("resize", () => fitToScreen(false));
+});

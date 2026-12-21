@@ -14,7 +14,9 @@
         <tr>
           <td>{{ r.title }}</td>
           <td>{{ r.member_count }}</td>
-          <td class="text-end"><a href="/f/{{ r.family_id }}">view family</a></td>
+          <td class="text-end">
+            <a href="/f/{{ r.family_id }}">view family</a>
+          </td>
         </tr>
         {% endfor %}
       </tbody>

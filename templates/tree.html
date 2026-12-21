@@ -1,24 +1,29 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en" data-bs-theme="light">
 
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Family Tree · Family Tree</title>
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.9/dist/css/bootstrap.min.css" rel="stylesheet"
-    integrity="sha384-yEPZ7jP9S0QKiUQ0m3jjsO4ProIW7wvR9gXkI7JOGa2XVsw53Yke2bsdkBbjmmiX" crossorigin="anonymous">
+    integrity="sha384-yEPZ7jP9S0QKiUQ0m3jjsO4ProIW7wvR9gXkI7JOGa2XVsw53Yke2bsdkBbjmmiX" crossorigin="anonymous" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/style.css">
-  <link rel="icon" href="/static/favicon.ico">
+  <link rel="stylesheet" href="/static/style.css" />
+  <link rel="icon" href="/static/favicon.ico" />
   <script>
     // Apply saved theme before first paint to avoid a flash.
     (function () {
       var saved = localStorage.getItem("theme") || "auto";
-      var dark = saved === "dark" ||
-        (saved === "auto" && window.matchMedia("(prefers-color-scheme: dark)").matches);
-      document.documentElement.setAttribute("data-bs-theme", dark ? "dark" : "light");
+      var dark =
+        saved === "dark" ||
+        (saved === "auto" &&
+          window.matchMedia("(prefers-color-scheme: dark)").matches);
+      document.documentElement.setAttribute(
+        "data-bs-theme",
+        dark ? "dark" : "light",
+      );
     })();
   </script>
 </head>
@@ -26,194 +31,272 @@
 <body class="tree-body">
   {% include "navbar.html" %}
   <div class="tree-page d-flex flex-column">
-  <!-- Top header (Ancestry-style, Bootstrap-styled) -->
-  <header class="tree-header bg-body border-bottom px-3 py-2 d-flex flex-wrap align-items-center justify-content-between gap-2 shadow-sm">
-    <div class="d-flex align-items-center gap-2">
-      <div class="tree-logo bg-success text-white d-flex align-items-center justify-content-center rounded shadow-sm">
-        <svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-          <path stroke-linecap="round" stroke-linejoin="round"
-            d="M12 21v-8m0 0c-3.5 0-6-2.5-6-6 3.5 0 6 2.5 6 6zm0 0c3.5 0 6-2.5 6-6-3.5 0-6 2.5-6 6zm0-6V4" />
-        </svg>
-      </div>
-      <div>
-        <h1 class="tree-title mb-0">Family Tree</h1>
-        <p class="text-body-secondary small mb-0" id="header-stats">Generational pedigree view</p>
-      </div>
-    </div>
-
-    <!-- Search & controls -->
-    <div class="d-flex flex-wrap align-items-center gap-2">
-      <div class="input-group input-group-sm tree-starter-group">
-        <span class="input-group-text">Starter</span>
-        <select id="starter-select" class="form-select form-select-sm text-truncate"></select>
-      </div>
-      <div class="input-group input-group-sm" style="max-width: 220px;">
-        <input id="starter-id-input" type="text" placeholder="Paste ID..." class="form-control form-control-sm font-monospace" />
-        <button id="start-id-btn" class="btn btn-success btn-sm" type="button">Start from ID</button>
-      </div>
-      <button id="expand-all-btn" class="btn btn-sm btn-outline-secondary" type="button">Expand All</button>
-      <button id="collapse-starter-btn" class="btn btn-sm btn-outline-secondary" type="button">Collapse to Starter</button>
-      <button id="top-reset-view-btn" class="btn btn-sm btn-outline-secondary" type="button">Reset View</button>
-
-      <div class="position-relative" style="min-width: 180px;">
-        <svg class="tree-search-icon" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-          <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35M10.5 18a7.5 7.5 0 100-15 7.5 7.5 0 000 15z" />
-        </svg>
-        <input id="search-input" type="text" placeholder="Search name or ID..." class="form-control form-control-sm ps-5 pe-4" />
-        <button id="clear-search-btn" type="button" class="btn btn-link btn-sm position-absolute top-50 end-0 translate-middle-y p-1 text-secondary d-none" title="Clear search">
-          <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+    <!-- Top header (Ancestry-style, Bootstrap-styled) -->
+    <header
+      class="tree-header bg-body border-bottom px-3 py-2 d-flex flex-wrap align-items-center justify-content-between gap-2 shadow-sm">
+      <div class="d-flex align-items-center gap-2">
+        <div class="tree-logo bg-success text-white d-flex align-items-center justify-content-center rounded shadow-sm">
+          <svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round"
+              d="M12 21v-8m0 0c-3.5 0-6-2.5-6-6 3.5 0 6 2.5 6 6zm0 0c3.5 0 6-2.5 6-6-3.5 0-6 2.5-6 6zm0-6V4" />
           </svg>
-        </button>
-      </div>
-
-      <button id="toggle-unlinked-btn" class="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-2" type="button" aria-expanded="true">
-        <span class="ft-dot ft-dot-green" id="unlinked-dot"></span>
-        <span id="unlinked-btn-text">Unlinked</span>
-      </button>
-    </div>
-  </header>
-
-  <!-- Main workspace -->
-  <div class="flex-grow-1 d-flex position-relative tree-workspace">
-    <!-- Tree canvas + unlinked drawer column -->
-    <div class="flex-grow-1 d-flex flex-column position-relative overflow-hidden">
-      <main id="tree-container" class="ancestry-canvas flex-grow-1 position-relative overflow-hidden">
-        <svg id="tree-svg" class="d-block w-100 h-100"></svg>
-
-        <!-- Key / hover-glow legend -->
-        <div class="tree-key card shadow-sm d-none d-sm-block">
-          <div class="card-body py-2 px-3">
-            <div class="fw-semibold text-uppercase tree-key-title">Key</div>
-            <div class="d-flex align-items-center gap-2 small"><span class="tree-swatch" style="background:#4a7c9b"></span> Male</div>
-            <div class="d-flex align-items-center gap-2 small"><span class="tree-swatch" style="background:#b86b77"></span> Female</div>
-            <div class="d-flex align-items-center gap-2 small"><span class="tree-swatch" style="background:#7d5ba6"></span> Non-binary</div>
-            <div class="d-flex align-items-center gap-2 small"><span class="tree-swatch" style="background:#3b7a2a"></span> Unknown</div>
-            <div class="d-flex align-items-center gap-2 small"><span class="tree-swatch tree-swatch-missing"></span> Missing ID</div>
-            <hr class="my-1">
-            <div class="d-flex align-items-center gap-2 small"><span class="tree-line-swatch" style="background:#2f855a"></span> Parent glow</div>
-            <div class="d-flex align-items-center gap-2 small"><span class="tree-line-swatch" style="background:#2b6cb0"></span> Child glow</div>
-            <div class="d-flex align-items-center gap-2 small"><span class="tree-line-swatch" style="background:#c53030"></span> Spouse glow</div>
-          </div>
-        </div>
-
-        <!-- Floating zoom controls -->
-        <div class="btn-group-vertical tree-zoom-controls shadow-sm" role="group" aria-label="Zoom">
-          <button id="zoom-in-btn" class="btn btn-sm btn-light" type="button" title="Zoom In">
-            <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
-            </svg>
-          </button>
-          <button id="zoom-out-btn" class="btn btn-sm btn-light" type="button" title="Zoom Out">
-            <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M19.5 12h-15" />
-            </svg>
-          </button>
-          <button id="zoom-reset-btn" class="btn btn-sm btn-light text-success" type="button" title="Fit to Screen">
-            <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round"
-                d="M3.75 3.75v4.5m0-4.5h4.5m-4.5 0L9 9M3.75 20.25v-4.5m0 4.5h4.5m-4.5 0L9 15M20.25 3.75h-4.5m4.5 0v4.5m0-4.5L15 9m5.25 11.25h-4.5m4.5 0v-4.5m0 4.5L15 15" />
-            </svg>
-          </button>
-        </div>
-      </main>
-
-      <!-- Collapsible bottom drawer for unlinked individuals -->
-      <section id="unlinked-drawer" class="bg-body border-top shadow tree-drawer">
-        <div class="px-3 py-2 border-bottom d-flex align-items-center justify-content-between">
-          <div class="d-flex align-items-center gap-2">
-            <h2 class="h6 mb-0">Unlinked Individuals (<span id="unlinked-count">0</span>)</h2>
-            <span class="d-none d-sm-inline text-body-secondary small">Not connected in the current relationships list</span>
-          </div>
-          <button id="collapse-drawer-btn" class="btn btn-sm btn-link text-secondary" type="button">Hide</button>
-        </div>
-        <div id="unlinked-grid" class="p-3 tree-unlinked-grid">
-          <!-- Populated by JS -->
-        </div>
-      </section>
-    </div>
-
-    <!-- Slide-out profile sidebar -->
-    <aside id="profile-sidebar" class="tree-sidebar bg-body border-start shadow d-flex flex-column sidebar-hidden">
-      <div class="px-3 py-2 border-bottom d-flex align-items-center justify-content-between">
-        <h2 class="h6 mb-0">Person Profile</h2>
-        <button id="close-sidebar-btn" class="btn btn-sm btn-link text-secondary" type="button" title="Close">
-          <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
-          </svg>
-        </button>
-      </div>
-
-      <div id="sidebar-body" class="flex-grow-1 overflow-auto p-3">
-        <!-- Profile header -->
-        <div class="d-flex align-items-start gap-3 mb-3">
-          <div id="sb-avatar" class="rounded-circle border d-flex align-items-center justify-content-center flex-shrink-0" style="width:48px;height:48px;"></div>
-          <div class="min-w-0">
-            <h3 id="sb-name" class="h6 mb-0"></h3>
-            <p id="sb-id" class="small font-monospace text-body-secondary mb-1"></p>
-            <div class="d-flex flex-wrap gap-1" id="sb-badges"></div>
-          </div>
-        </div>
-
-        <div id="sb-missing-note" class="alert alert-warning small py-2 px-3 d-none" role="note">
-          This ID is referenced in the <code>relationships</code> array, so it appears as a placeholder card in the tree.
-        </div>
-
-        <!-- Make starter & quick expand actions -->
-        <div class="mb-3">
-          {% if role == "admin" || role == "editor" %}
-          <a id="sb-edit-btn" class="btn btn-outline-primary btn-sm w-100 mb-2 text-decoration-none" href="/p/new/edit">✏️ Edit this person</a>
-          {% endif %}
-          <button id="sb-make-starter-btn" class="btn btn-success btn-sm w-100 mb-2" type="button">Make Starter / Focus</button>
-          <div class="btn-group w-100" role="group" aria-label="Expand relatives">
-            <button id="sb-exp-parents" class="btn btn-sm btn-outline-secondary" type="button">&uarr; Parents</button>
-            <button id="sb-exp-spouses" class="btn btn-sm btn-outline-secondary" type="button">&hearts; Spouse</button>
-            <button id="sb-exp-children" class="btn btn-sm btn-outline-secondary" type="button">&darr; Children</button>
-          </div>
-        </div>
-
-        <!-- Vital facts -->
-        <div class="card mb-3">
-          <div class="card-body py-2 px-3 small">
-            <div class="fw-semibold text-body-secondary text-uppercase mb-2" style="font-size:.7rem;letter-spacing:.05em;">Vital Facts</div>
-            <div class="d-flex justify-content-between gap-2 mb-1"><span class="text-body-secondary">Sex</span><span id="sb-sex" class="fw-medium"></span></div>
-            <div class="d-flex justify-content-between gap-2 mb-1"><span class="text-body-secondary">Birth</span><span id="sb-birth" class="fw-medium"></span></div>
-            <div class="d-flex justify-content-between gap-2 mb-1"><span class="text-body-secondary">Age</span><span id="sb-age" class="fw-medium"></span></div>
-            <div class="d-flex justify-content-between gap-2 mb-1"><span class="text-body-secondary">Status</span><span id="sb-status" class="fw-medium"></span></div>
-            <div class="d-flex justify-content-between gap-2 mb-1"><span class="text-body-secondary">Marital Status</span><span id="sb-married" class="fw-medium"></span></div>
-            <div class="d-flex justify-content-between gap-2 mb-1"><span class="text-body-secondary">Family ID(s)</span><span id="sb-families" class="font-monospace fw-medium"></span></div>
-            <div class="d-flex justify-content-between gap-2" id="sb-link-row">
-              <span class="text-body-secondary">Profile Path</span>
-              <span id="sb-link" class="font-monospace text-success text-truncate" style="max-width:160px;"></span>
-            </div>
-          </div>
-        </div>
-
-        <!-- Immediate family sections -->
-        <div class="mb-3">
-          <h4 class="text-uppercase text-body-secondary" style="font-size:.7rem;letter-spacing:.05em;">Parents</h4>
-          <ul id="sb-parents" class="list-unstyled mb-0 d-flex flex-column gap-2 small"></ul>
-        </div>
-        <div class="mb-3">
-          <h4 class="text-uppercase text-body-secondary" style="font-size:.7rem;letter-spacing:.05em;">Spouses</h4>
-          <ul id="sb-spouses" class="list-unstyled mb-0 d-flex flex-column gap-2 small"></ul>
         </div>
         <div>
-          <h4 class="text-uppercase text-body-secondary" style="font-size:.7rem;letter-spacing:.05em;">Children</h4>
-          <ul id="sb-children" class="list-unstyled mb-0 d-flex flex-column gap-2 small"></ul>
+          <h1 class="tree-title mb-0">Family Tree</h1>
+          <p class="text-body-secondary small mb-0" id="header-stats">
+            Generational pedigree view
+          </p>
         </div>
       </div>
-    </aside>
-  </div>
-</div>
 
-<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.9/dist/js/bootstrap.bundle.min.js"
-  integrity="sha384-WyOxWvTyr1QaMPfiPJSv76iReVthorl5uWlFtZPyK0IEB0hGzo9y5Bp9mYanr8Bu"
-  crossorigin="anonymous"></script>
-<script src="https://d3js.org/d3.v7.min.js"></script>
-<div id="tree-config" data-base-person="{{ base_person_id }}" hidden></div>
-<script src="/static/app.js"></script>
-<script src="/static/tree.js"></script>
+      <!-- Search & controls -->
+      <div class="d-flex flex-wrap align-items-center gap-2">
+        <div class="input-group input-group-sm tree-starter-group">
+          <span class="input-group-text">Starter</span>
+          <select id="starter-select" class="form-select form-select-sm text-truncate"></select>
+        </div>
+        <div class="input-group input-group-sm" style="max-width: 220px">
+          <input id="starter-id-input" type="text" placeholder="Paste ID..."
+            class="form-control form-control-sm font-monospace" />
+          <button id="start-id-btn" class="btn btn-success btn-sm" type="button">
+            Start from ID
+          </button>
+        </div>
+        <button id="expand-all-btn" class="btn btn-sm btn-outline-secondary" type="button">
+          Expand All
+        </button>
+        <button id="collapse-starter-btn" class="btn btn-sm btn-outline-secondary" type="button">
+          Collapse to Starter
+        </button>
+        <button id="top-reset-view-btn" class="btn btn-sm btn-outline-secondary" type="button">
+          Reset View
+        </button>
+
+        <div class="position-relative" style="min-width: 180px">
+          <svg class="tree-search-icon" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"
+            viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round"
+              d="M21 21l-4.35-4.35M10.5 18a7.5 7.5 0 100-15 7.5 7.5 0 000 15z" />
+          </svg>
+          <input id="search-input" type="text" placeholder="Search name or ID..."
+            class="form-control form-control-sm ps-5 pe-4" />
+          <button id="clear-search-btn" type="button"
+            class="btn btn-link btn-sm position-absolute top-50 end-0 translate-middle-y p-1 text-secondary d-none"
+            title="Clear search">
+            <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+
+        <button id="toggle-unlinked-btn" class="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-2"
+          type="button" aria-expanded="true">
+          <span class="ft-dot ft-dot-green" id="unlinked-dot"></span>
+          <span id="unlinked-btn-text">Unlinked</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main workspace -->
+    <div class="flex-grow-1 d-flex position-relative tree-workspace">
+      <!-- Tree canvas + unlinked drawer column -->
+      <div class="flex-grow-1 d-flex flex-column position-relative overflow-hidden">
+        <main id="tree-container" class="ancestry-canvas flex-grow-1 position-relative overflow-hidden">
+          <svg id="tree-svg" class="d-block w-100 h-100"></svg>
+
+          <!-- Key / hover-glow legend -->
+          <div class="tree-key card shadow-sm d-none d-sm-block">
+            <div class="card-body py-2 px-3">
+              <div class="fw-semibold text-uppercase tree-key-title">Key</div>
+              <div class="d-flex align-items-center gap-2 small">
+                <span class="tree-swatch" style="background: #4a7c9b"></span>
+                Male
+              </div>
+              <div class="d-flex align-items-center gap-2 small">
+                <span class="tree-swatch" style="background: #b86b77"></span>
+                Female
+              </div>
+              <div class="d-flex align-items-center gap-2 small">
+                <span class="tree-swatch" style="background: #7d5ba6"></span>
+                Non-binary
+              </div>
+              <div class="d-flex align-items-center gap-2 small">
+                <span class="tree-swatch" style="background: #3b7a2a"></span>
+                Unknown
+              </div>
+              <div class="d-flex align-items-center gap-2 small">
+                <span class="tree-swatch tree-swatch-missing"></span> Missing
+                ID
+              </div>
+              <hr class="my-1" />
+              <div class="d-flex align-items-center gap-2 small">
+                <span class="tree-line-swatch" style="background: #2f855a"></span>
+                Parent glow
+              </div>
+              <div class="d-flex align-items-center gap-2 small">
+                <span class="tree-line-swatch" style="background: #2b6cb0"></span>
+                Child glow
+              </div>
+              <div class="d-flex align-items-center gap-2 small">
+                <span class="tree-line-swatch" style="background: #c53030"></span>
+                Spouse glow
+              </div>
+            </div>
+          </div>
+
+          <!-- Floating zoom controls -->
+          <div class="btn-group-vertical tree-zoom-controls shadow-sm" role="group" aria-label="Zoom">
+            <button id="zoom-in-btn" class="btn btn-sm btn-light" type="button" title="Zoom In">
+              <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
+              </svg>
+            </button>
+            <button id="zoom-out-btn" class="btn btn-sm btn-light" type="button" title="Zoom Out">
+              <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M19.5 12h-15" />
+              </svg>
+            </button>
+            <button id="zoom-reset-btn" class="btn btn-sm btn-light text-success" type="button" title="Fit to Screen">
+              <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round"
+                  d="M3.75 3.75v4.5m0-4.5h4.5m-4.5 0L9 9M3.75 20.25v-4.5m0 4.5h4.5m-4.5 0L9 15M20.25 3.75h-4.5m4.5 0v4.5m0-4.5L15 9m5.25 11.25h-4.5m4.5 0v-4.5m0 4.5L15 15" />
+              </svg>
+            </button>
+          </div>
+        </main>
+
+        <!-- Collapsible bottom drawer for unlinked individuals -->
+        <section id="unlinked-drawer" class="bg-body border-top shadow tree-drawer">
+          <div class="px-3 py-2 border-bottom d-flex align-items-center justify-content-between">
+            <div class="d-flex align-items-center gap-2">
+              <h2 class="h6 mb-0">
+                Unlinked Individuals (<span id="unlinked-count">0</span>)
+              </h2>
+              <span class="d-none d-sm-inline text-body-secondary small">Not connected in the current relationships
+                list</span>
+            </div>
+            <button id="collapse-drawer-btn" class="btn btn-sm btn-link text-secondary" type="button">
+              Hide
+            </button>
+          </div>
+          <div id="unlinked-grid" class="p-3 tree-unlinked-grid">
+            <!-- Populated by JS -->
+          </div>
+        </section>
+      </div>
+
+      <!-- Slide-out profile sidebar -->
+      <aside id="profile-sidebar" class="tree-sidebar bg-body border-start shadow d-flex flex-column sidebar-hidden">
+        <div class="px-3 py-2 border-bottom d-flex align-items-center justify-content-between">
+          <h2 class="h6 mb-0">Person Profile</h2>
+          <button id="close-sidebar-btn" class="btn btn-sm btn-link text-secondary" type="button" title="Close">
+            <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+
+        <div id="sidebar-body" class="flex-grow-1 overflow-auto p-3">
+          <!-- Profile header -->
+          <div class="d-flex align-items-start gap-3 mb-3">
+            <div id="sb-avatar"
+              class="rounded-circle border d-flex align-items-center justify-content-center flex-shrink-0"
+              style="width: 48px; height: 48px"></div>
+            <div class="min-w-0">
+              <h3 class="h6 mb-0"><a id="sb-name" class="text-decoration-none stretched-link-off"></a></h3>
+              <p id="sb-id" class="small font-monospace text-body-secondary mb-1"></p>
+              <div class="d-flex flex-wrap gap-1" id="sb-badges"></div>
+            </div>
+          </div>
+
+          <div id="sb-missing-note" class="alert alert-warning small py-2 px-3 d-none" role="note">
+            This ID is referenced in the <code>relationships</code> array, so
+            it appears as a placeholder card in the tree.
+          </div>
+
+          <!-- Make starter & quick expand actions -->
+          <div class="mb-3">
+            {% if role == "admin" || role == "editor" %}
+            <a id="sb-edit-btn" class="btn btn-outline-primary btn-sm w-100 mb-2 text-decoration-none"
+              href="/p/new/edit">✏️ Edit this person</a>
+            {% endif %}
+            <button id="sb-make-starter-btn" class="btn btn-success btn-sm w-100 mb-2" type="button">
+              Make Starter / Focus
+            </button>
+            <div class="btn-group w-100" role="group" aria-label="Expand relatives">
+              <button id="sb-exp-parents" class="btn btn-sm btn-outline-secondary" type="button">
+                ↑ Parents
+              </button>
+              <button id="sb-exp-spouses" class="btn btn-sm btn-outline-secondary" type="button">
+                ♥ Spouse
+              </button>
+              <button id="sb-exp-children" class="btn btn-sm btn-outline-secondary" type="button">
+                ↓ Children
+              </button>
+            </div>
+          </div>
+
+          <!-- Vital facts -->
+          <div class="card mb-3">
+            <div class="card-body py-2 px-3 small">
+              <div class="fw-semibold text-body-secondary text-uppercase mb-2"
+                style="font-size: 0.7rem; letter-spacing: 0.05em">
+                Vital Facts
+              </div>
+              <div class="d-flex justify-content-between gap-2 mb-1">
+                <span class="text-body-secondary">Sex</span><span id="sb-sex" class="fw-medium"></span>
+              </div>
+              <div class="d-flex justify-content-between gap-2 mb-1">
+                <span class="text-body-secondary">Birth</span><span id="sb-birth" class="fw-medium"></span>
+              </div>
+              <div class="d-flex justify-content-between gap-2 mb-1">
+                <span class="text-body-secondary">Age</span><span id="sb-age" class="fw-medium"></span>
+              </div>
+              <div class="d-flex justify-content-between gap-2 mb-1">
+                <span class="text-body-secondary">Status</span><span id="sb-status" class="fw-medium"></span>
+              </div>
+              <div class="d-flex justify-content-between gap-2 mb-1">
+                <span class="text-body-secondary">Marital Status</span>
+                <span id="sb-married" class="fw-medium"> </span>
+              </div>
+              <div class="d-flex justify-content-between gap-2 mb-1">
+                <span class="text-body-secondary">Family ID(s)</span>
+                <span id="sb-families" class="font-monospace fw-medium"></span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Immediate family sections -->
+          <div class="mb-3">
+            <h4 class="text-uppercase text-body-secondary" style="font-size: 0.7rem; letter-spacing: 0.05em">
+              Parents
+            </h4>
+            <ul id="sb-parents" class="list-unstyled mb-0 d-flex flex-column gap-2 small"></ul>
+          </div>
+          <div class="mb-3">
+            <h4 class="text-uppercase text-body-secondary" style="font-size: 0.7rem; letter-spacing: 0.05em">
+              Spouses
+            </h4>
+            <ul id="sb-spouses" class="list-unstyled mb-0 d-flex flex-column gap-2 small"></ul>
+          </div>
+          <div>
+            <h4 class="text-uppercase text-body-secondary" style="font-size: 0.7rem; letter-spacing: 0.05em">
+              Children
+            </h4>
+            <ul id="sb-children" class="list-unstyled mb-0 d-flex flex-column gap-2 small"></ul>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.9/dist/js/bootstrap.bundle.min.js"
+    integrity="sha384-WyOxWvTyr1QaMPfiPJSv76iReVthorl5uWlFtZPyK0IEB0hGzo9y5Bp9mYanr8Bu"
+    crossorigin="anonymous"></script>
+  <script src="https://d3js.org/d3.v7.min.js"></script>
+  <div id="tree-config" data-base-person="{{ base_person_id }}" hidden></div>
+  <script src="/static/app.js"></script>
+  <script src="/static/tree.js"></script>
 </body>
 
 </html>

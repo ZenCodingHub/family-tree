@@ -83,9 +83,9 @@ account — see [Starter account](#starter-account).
 
 Environment variables (or a `.env` file):
 
-| Variable      | Default                     | Purpose                          |
-| ------------- | --------------------------- | -------------------------------- |
-| `PORT`        | `8088`                      | HTTP listen port                 |
-| `DATA_FOLDER` | `./data`                    | Where the DB and GEDCOM live     |
-| `DB_NAME`     | `family_tree.db`            | SQLite database filename         |
-| `GED_NAME`    | `family_tree.ged`           | GEDCOM filename                  |
+| Variable      | Default           | Purpose                      |
+| ------------- | ----------------- | ---------------------------- |
+| `PORT`        | `8088`            | HTTP listen port             |
+| `DATA_FOLDER` | `./data`          | Where the DB and GEDCOM live |
+| `DB_NAME`     | `family_tree.db`  | SQLite database filename     |
+| `GED_NAME`    | `family_tree.ged` | GEDCOM filename              |

@@ -6,7 +6,9 @@
   document.querySelectorAll(".alert-flash").forEach(function (el) {
     setTimeout(function () {
       el.classList.add("fading");
-      setTimeout(function () { el.remove(); }, 700);
+      setTimeout(function () {
+        el.remove();
+      }, 700);
     }, 5000);
   });
 
@@ -25,9 +27,11 @@
   var mq = window.matchMedia("(prefers-color-scheme: dark)");
 
   function apply(theme) {
-    var dark =
-      theme === "dark" || (theme === "auto" && mq.matches);
-    document.documentElement.setAttribute("data-bs-theme", dark ? "dark" : "light");
+    var dark = theme === "dark" || (theme === "auto" && mq.matches);
+    document.documentElement.setAttribute(
+      "data-bs-theme",
+      dark ? "dark" : "light",
+    );
   }
 
   var saved = localStorage.getItem("theme") || "auto";
@@ -68,19 +72,25 @@
 (function () {
   "use strict";
   function collect(form) {
-    form.querySelectorAll("select[multiple][data-join-to]").forEach(function (sel) {
-      var targetName = sel.getAttribute("data-join-to");
-      var hidden = form.querySelector('input[type="hidden"][data-join-name="' + targetName + '"]');
-      if (!hidden) {
-        hidden = document.createElement("input");
-        hidden.type = "hidden";
-        hidden.name = targetName;
-        hidden.setAttribute("data-join-name", targetName);
-        form.appendChild(hidden);
-      }
-      var vals = Array.from(sel.selectedOptions).map(function (o) { return o.value; });
-      hidden.value = vals.join(",");
-    });
+    form
+      .querySelectorAll("select[multiple][data-join-to]")
+      .forEach(function (sel) {
+        var targetName = sel.getAttribute("data-join-to");
+        var hidden = form.querySelector(
+          'input[type="hidden"][data-join-name="' + targetName + '"]',
+        );
+        if (!hidden) {
+          hidden = document.createElement("input");
+          hidden.type = "hidden";
+          hidden.name = targetName;
+          hidden.setAttribute("data-join-name", targetName);
+          form.appendChild(hidden);
+        }
+        var vals = Array.from(sel.selectedOptions).map(function (o) {
+          return o.value;
+        });
+        hidden.value = vals.join(",");
+      });
   }
   document.addEventListener("submit", function (e) {
     if (e.target && e.target.tagName === "FORM") collect(e.target);

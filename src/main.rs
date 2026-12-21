@@ -1611,6 +1611,39 @@ async fn admin_delete_user(
 }
 
 #[derive(serde::Deserialize)]
+struct ResetPasswordForm {
+    id: i64,
+    password: String,
+}
+
+/// Admin-side password reset for any user. The target must change the
+/// password again on their next login.
+async fn admin_reset_password(
+    State(state): State<AppState>,
+    ext: axum::http::Extensions,
+    Form(form): Form<ResetPasswordForm>,
+) -> AppResult<Response> {
+    let session = ext_session(&ext)?;
+    require_admin(&session)?;
+    if form.password.len() < 8 {
+        return admin_render(
+            &state,
+            &session,
+            None,
+            Some("Password must be at least 8 characters.".to_string()),
+        )
+        .await;
+    }
+    let changed = state.db.reset_password(form.id, &form.password).await?;
+    let (flash, error) = if changed {
+        (Some("Password reset — the user must change it on next login.".into()), None)
+    } else {
+        (None, Some("No such user.".to_string()))
+    };
+    admin_render(&state, &session, flash, error).await
+}
+
+#[derive(serde::Deserialize)]
 struct ImportGedcomForm {
     gedcom: String,
 }
@@ -2135,6 +2168,13 @@ async fn serve_static(Path(file): Path<String>) -> Response {
     ([(header::CONTENT_TYPE, mime)], body).into_response()
 }
 
+// ---------------------------------------------------------------- health
+
+/// Liveness probe: no auth required, so container/VM health checks can hit it.
+async fn health() -> Response {
+    ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], "pong").into_response()
+}
+
 // ---------------------------------------------------------------- main
 
 #[tokio::main]
@@ -2203,6 +2243,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/admin", get(admin_page))
         .route("/admin/users", post(admin_create_user))
         .route("/admin/users/delete", post(admin_delete_user))
+        .route("/admin/users/password", post(admin_reset_password))
         .route("/admin/gedcom", post(admin_import_gedcom))
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -2213,6 +2254,7 @@ async fn main() -> anyhow::Result<()> {
     let app = Router::new()
         .route("/login", get(login_page).post(login_submit))
         .route("/logout", get(logout))
+        .route("/healthz", get(health))
         .merge(protected)
         .route("/static/{*file}", get(serve_static))
         .fallback(|| async { (StatusCode::NOT_FOUND, "not found") })

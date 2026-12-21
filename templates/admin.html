@@ -3,8 +3,11 @@
     <h1 class="h5 mb-0">Admin · Accounts</h1>
     <span class="badge text-bg-secondary">{{ users.len() }} users</span>
   </div>
-  {% match flash %}{% when Some with (f) %}<div class="alert alert-success">{{ f }}</div>{% when None %}{% endmatch %}
-  {% match error %}{% when Some with (e) %}<div class="alert alert-danger">{{ e }}</div>{% when None %}{% endmatch %}
+  {% match flash %}{% when Some with (f) %}
+  <div class="alert alert-success">{{ f }}</div>
+  {% when None %}{% endmatch %} {% match error %}{% when Some with (e) %}
+  <div class="alert alert-danger">{{ e }}</div>
+  {% when None %}{% endmatch %}
 
   <div class="table-responsive">
     <table class="table table-hover align-middle mb-0">
@@ -22,20 +25,28 @@
         <tr>
           <td class="fw-medium">{{ uname }}</td>
           <td>
-            {% match role.as_str() %}
-            {% when "admin" %}<span class="badge text-bg-danger">admin</span>
+            {% match role.as_str() %} {% when "admin" %}<span class="badge text-bg-danger">admin</span>
             {% when "editor" %}<span class="badge text-bg-primary">editor</span>
             {% when _ %}<span class="badge text-bg-secondary">viewer</span>
             {% endmatch %}
           </td>
-          <td>{% match base %}{% when Some with (b) %}<code class="small">{{ b }}</code>{% when None %}<span class="text-body-secondary">—</span>{% endmatch %}</td>
-          <td class="text-center">{% if must %}<span class="badge text-bg-warning">required</span>{% else %}<span class="text-body-secondary">—</span>{% endif %}</td>
+          <td>
+            {% match base %}{% when Some with (b) %}<code class="small">{{ b }}</code>{% when None %}<span
+              class="text-body-secondary">—</span>{%
+            endmatch %}
+          </td>
+          <td class="text-center">
+            {% if must %}<span class="badge text-bg-warning">required</span>{%
+            else %}<span class="text-body-secondary">—</span>{% endif %}
+          </td>
           <td class="text-end">
             {% if *id != session.user_id %}
             <form class="d-inline" method="post" action="/admin/users/delete"
-                  data-confirm="Delete {{ uname }}? This cannot be undone.">
-              <input type="hidden" name="id" value="{{ id }}">
-              <button class="btn btn-sm btn-outline-danger" type="submit">Delete</button>
+              data-confirm="Delete {{ uname }}? This cannot be undone.">
+              <input type="hidden" name="id" value="{{ id }}" />
+              <button class="btn btn-sm btn-outline-danger" type="submit">
+                Delete
+              </button>
             </form>
             {% else %}
             <span class="badge text-bg-light">you</span>
@@ -54,11 +65,11 @@
     <div class="row g-3">
       <div class="col-md-4">
         <label class="form-label" for="cuUsername">Username</label>
-        <input class="form-control" id="cuUsername" name="username" required pattern="[A-Za-z0-9_.\-]+">
+        <input class="form-control" id="cuUsername" name="username" required pattern="[A-Za-z0-9_.\-]+" />
       </div>
       <div class="col-md-4">
         <label class="form-label" for="cuPassword">Password</label>
-        <input class="form-control" id="cuPassword" name="password" type="password" minlength="8" required>
+        <input class="form-control" id="cuPassword" name="password" type="password" minlength="8" required />
         <div class="form-text">At least 8 characters.</div>
       </div>
       <div class="col-md-4">
@@ -71,16 +82,20 @@
       </div>
       <div class="col-md-6">
         <label class="form-label" for="cuBase">Base person</label>
-        <select class="selectpicker w-100" id="cuBase" name="base_person" data-live-search="true" data-width="100%" title="— none —">
+        <select class="selectpicker w-100" id="cuBase" name="base_person" data-live-search="true" data-width="100%"
+          title="— none —">
           {% for p in people %}
-          <option value="{{ p.id }}" data-tokens="{{ p.name }}{% if !p.detail.is_empty() %} {{ p.detail }}{% endif %}">{{ p.name }}{% if !p.detail.is_empty() %} (b. {{ p.detail }}){% endif %}</option>
+          <option value="{{ p.id }}" data-tokens="{{ p.name }}{% if !p.detail.is_empty() %} {{ p.detail }}{% endif %}">
+            {{ p.name }}{% if !p.detail.is_empty() %} (b. {{ p.detail }}){%
+            endif %}
+          </option>
           {% endfor %}
         </select>
         <div class="form-text">Anchor for this user's tree view.</div>
       </div>
       <div class="col-md-6 d-flex align-items-end">
         <div class="form-check">
-          <input class="form-check-input" type="checkbox" name="must_change" id="cuMustChange">
+          <input class="form-check-input" type="checkbox" name="must_change" id="cuMustChange" />
           <label class="form-check-label" for="cuMustChange">Force password change on first login</label>
         </div>
       </div>
@@ -88,13 +103,47 @@
     <button class="btn btn-primary mt-3" type="submit">Create account</button>
   </form>
 </div>
+
+<div class="card p-4 mt-3">
+  <h2 class="h6 mb-1">Reset a password</h2>
+  <p class="text-body-secondary small mb-3">
+    Set a temporary password for any user. They'll be required to choose their
+    own on next login.
+  </p>
+  <form method="post" action="/admin/users/password">
+    <div class="row g-3">
+      <div class="col-md-4">
+        <label class="form-label" for="rpUser">User</label>
+        <select class="form-select" id="rpUser" name="id" required>
+          {% for (id, uname, _role, _must, _base) in users %}
+          <option value="{{ id }}">{{ uname }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="col-md-4">
+        <label class="form-label" for="rpPassword">New password</label>
+        <input class="form-control" id="rpPassword" name="password" type="password" minlength="8" required>
+        <div class="form-text">At least 8 characters.</div>
+      </div>
+      <div class="col-md-4">
+        <label class="form-label" id="rpSubmitRow">&nbsp;</label>
+        <button class="btn btn-outline-warning w-100" type="submit">Reset password</button>
+      </div>
+    </div>
+  </form>
+</div>
 <div class="card p-4 mt-3">
   <h2 class="h6 mb-1">Replace GEDCOM</h2>
-  <p class="text-body-secondary small mb-3">Paste the full contents of a .ged file below. Importing overwrites <code>family_tree.ged</code> completely — the current tree will be lost.</p>
+  <p class="text-body-secondary small mb-3">
+    Paste the full contents of a .ged file below. Importing overwrites
+    <code>family_tree.ged</code> completely — the current tree will be lost.
+  </p>
   <form method="post" action="/admin/gedcom"
-        data-confirm="Replace the entire GEDCOM with the pasted text? The current tree will be overwritten.">
+    data-confirm="Replace the entire GEDCOM with the pasted text? The current tree will be overwritten.">
     <textarea class="form-control font-monospace" name="gedcom" rows="15" required
-              placeholder="0 HEAD&#10;1 CHAR UTF-8&#10;0 @I1@ INDI&#10;..."></textarea>
-    <button class="btn btn-outline-danger mt-3" type="submit">Import &amp; overwrite GEDCOM</button>
+      placeholder="0 HEAD&#10;1 CHAR UTF-8&#10;0 @I1@ INDI&#10;..."></textarea>
+    <button class="btn btn-outline-danger mt-3" type="submit">
+      Import &amp; overwrite GEDCOM
+    </button>
   </form>
 </div>

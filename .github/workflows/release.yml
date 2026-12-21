@@ -5,7 +5,7 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
-  
+
 permissions:
   contents: read
   packages: write
@@ -49,4 +49,3 @@ jobs:
             BRANCH_NAME=${{ github.ref_name }}
           cache-from: type=gha,scope=crowdsec-map
           cache-to: type=gha,mode=max,scope=crowdsec-map
-        

@@ -196,6 +196,19 @@ impl Db {
         Ok(())
     }
 
+    /// Admin-side password reset: sets a new password and forces the user to
+    /// choose their own on next login.
+    pub async fn reset_password(&self, user_id: i64, new_password: &str) -> anyhow::Result<bool> {
+        let res = sqlx::query(
+            "UPDATE users SET password_hash = ?, must_change_password = 1 WHERE id = ?",
+        )
+        .bind(self.hash_password(new_password)?)
+        .bind(user_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
     pub async fn create_user(
         &self,
         username: &str,
