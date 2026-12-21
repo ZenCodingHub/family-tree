@@ -8,62 +8,6 @@ permissions:
   packages: write
 
 jobs:
-  cleanup:
-    name: Clean old GHCR images and caches
-    runs-on: ubuntu-24.04
-
-    steps:
-      - name: Delete old image versions
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          OWNER: ${{ github.repository_owner }}
-          PACKAGE: ${{ github.event.repository.name }}
-        run: |
-          set -euo pipefail
-
-          echo "Fetching package versions..."
-          gh api --paginate \
-            "/orgs/$OWNER/packages/container/$PACKAGE/versions?per_page=100" \
-            | jq -s '[ .[] | if type == "array" then .[] else . end ]' \
-            > versions.json
-
-          # Keep "latest" and the two newest vX.Y.Z semantic releases.
-          jq -r '
-            def semver_tuple:
-              capture("^v(?<maj>[0-9]+)\\.(?<min>[0-9]+)\\.(?<pat>[0-9]+)$")
-              | [(.maj | tonumber), (.min | tonumber), (.pat | tonumber)];
-
-            [
-              .[]
-              | {
-                  id: .id,
-                  tags: (.metadata.container.tags // []),
-                  semvers: [
-                    (.metadata.container.tags // [])[]
-                    | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))
-                    | semver_tuple
-                  ]
-                }
-            ] as $items
-            | ([ $items[] | select(.tags | index("latest") != null) | .id ]) as $latest_ids
-            | ([ $items[] | select(.semvers | length > 0) ] | sort_by(.semvers | max) | reverse | .[0:2] | map(.id)) as $semver_ids
-            | ($latest_ids + $semver_ids | unique) as $keep_ids
-            | $items[]
-            | select(.id as $id | ($keep_ids | index($id)) == null)
-            | .id
-          ' versions.json > delete.txt
-
-          echo "IDs queued for deletion:"
-          cat delete.txt
-
-          while IFS= read -r id; do
-            [ -z "$id" ] && continue
-
-            echo "Deleting old image version $id"
-            gh api --method DELETE \
-              "/orgs/$OWNER/packages/container/$PACKAGE/versions/$id"
-          done < delete.txt
-
   cleanup-caches:
     name: Clean old Actions caches
     runs-on: ubuntu-24.04
