@@ -80,7 +80,31 @@ def main():
 
     new_tag = f"v{major}.{minor}.{patch}"
 
+    # Find commits since the previous release
+    previous_tag = git(
+        "describe",
+        "--tags",
+        "--abbrev=0",
+        "--match=v[0-9]*",
+        "HEAD",
+    ) if versions else None
+
+    if previous_tag:
+        changelog = git(
+            "log",
+            f"{previous_tag}..HEAD",
+            "--pretty=format:- %s",
+        )
+    else:
+        changelog = git(
+            "log",
+            "--pretty=format:- %s",
+        )
+
     default_message = f"Release {new_tag}"
+
+    if changelog:
+        default_message += f"\n\nChanges:\n{changelog}"
 
     print(f"\nProposed release: {new_tag}")
     print(f"Commit: {git('rev-parse', '--short', 'HEAD')}")
