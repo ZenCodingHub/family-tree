@@ -1,5 +1,6 @@
 mod db;
 mod gedcom;
+mod templates;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -7,7 +8,7 @@ use std::sync::Arc;
 use askama::Template;
 use axum::{
     Router,
-    extract::{Form, Path, Query, Request, State},
+    extract::{Extension, Form, Path, Query, Request, State},
     http::{HeaderMap, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Redirect, Response},
@@ -18,6 +19,11 @@ use cron_tab::AsyncCron;
 use db::{Db, Role, Session};
 use gedcom::{FamilyRec, Person, Store, Tree, remove_individual};
 use serde::Serialize;
+
+use crate::templates::{
+    AdminTpl, EditFamilyTpl, EditPersonTpl, FamilyTpl, IndRef, Layout, LoginTpl, PasswordTpl,
+    PersonTpl, RootInfo, RootsTpl, TreeTpl, html_response,
+};
 
 type AppResult<T> = Result<T, AppError>;
 
@@ -34,7 +40,7 @@ impl IntoResponse for AppError {
         }
         .render()
         .unwrap_or_else(|_| "<p>Something went wrong.</p>".to_string());
-        html_response(self.0, html)
+        templates::html_response(self.0, html)
     }
 }
 
@@ -82,178 +88,6 @@ impl From<serde_json::Error> for AppError {
 
 fn template_error<E: std::fmt::Display>(e: E) -> AppError {
     AppError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
-}
-
-// ---------------------------------------------------------------- templates
-
-#[derive(Template)]
-#[template(path = "layout.html")]
-struct Layout {
-    signed_in: bool,
-    username: String,
-    role: String,
-    must_change: bool,
-    title: String,
-    content: String,
-    flash: Option<String>,
-}
-
-impl Layout {
-    fn render(session: &Session, title: &str, body: String, flash: Option<String>) -> Response {
-        let (status, html) = Self::render_anonymous(
-            &session.username,
-            session.role.as_str(),
-            session.must_change_password,
-            title,
-            body,
-            flash,
-        );
-        html_response(status, html)
-    }
-
-    /// Layout for pages served without an authenticated session (e.g. login).
-    fn render_anonymous(
-        username: &str,
-        role: &str,
-        must_change: bool,
-        title: &str,
-        body: String,
-        flash: Option<String>,
-    ) -> (StatusCode, String) {
-        let html = Self {
-            signed_in: !username.is_empty(),
-            username: username.to_string(),
-            role: role.to_string(),
-            must_change,
-            title: title.to_string(),
-            content: body,
-            flash,
-        };
-        match html.render() {
-            Ok(html) => (StatusCode::OK, html),
-            Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
-        }
-    }
-}
-
-/// Build an HTML response with the correct content type.
-fn html_response(status: StatusCode, html: String) -> Response {
-    (
-        status,
-        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-        html,
-    )
-        .into_response()
-}
-
-#[derive(Template)]
-#[template(path = "login.html")]
-struct LoginTpl<'a> {
-    error: Option<&'a str>,
-    username: &'a str,
-}
-
-#[derive(Template)]
-#[template(path = "tree.html")]
-struct TreeTpl {
-    signed_in: bool,
-    username: String,
-    role: String,
-    must_change: bool,
-    base_person_id: String,
-}
-
-#[derive(Template)]
-#[template(path = "roots.html")]
-struct RootsTpl {
-    roots: Vec<RootInfo>,
-}
-
-#[derive(Clone)]
-struct RootInfo {
-    family_id: String,
-    title: String,
-    member_count: usize,
-}
-
-#[derive(Template)]
-#[template(path = "person.html")]
-struct PersonTpl {
-    session_role: String,
-    ind: Person,
-    father: Option<IndRef>,
-    mother: Option<IndRef>,
-    spouse_names: Vec<IndRef>,
-    sibling_names: Vec<IndRef>,
-    child_names: Vec<IndRef>,
-}
-
-#[derive(Clone)]
-struct IndRef {
-    id: String,
-    name: String,
-    detail: String,
-}
-
-#[derive(Template)]
-#[template(path = "family.html")]
-struct FamilyTpl {
-    session_role: String,
-    fam: FamilyRec,
-    husband: Option<IndRef>,
-    wife: Option<IndRef>,
-    children: Vec<IndRef>,
-}
-
-#[derive(Template)]
-#[template(path = "edit_person.html")]
-struct EditPersonTpl {
-    error: Option<String>,
-    ind: Person,
-    people: Vec<IndRef>,
-    spouse_name: Option<String>,
-    parent_father_name: Option<String>,
-    parent_mother_name: Option<String>,
-    /// Current relation ids, pre-selected in the bootstrap-select pickers.
-    parent_father_id: String,
-    parent_mother_id: String,
-    spouse_id: String,
-    /// Existing children (as spouse-parent), pre-selected in the Child picker.
-    child_ids: Vec<String>,
-}
-
-impl EditPersonTpl {
-    fn is_child(&self, id: &str) -> bool {
-        self.child_ids.iter().any(|c| c == id)
-    }
-}
-
-#[derive(Template)]
-#[template(path = "edit_family.html")]
-struct EditFamilyTpl {
-    error: Option<String>,
-    fam: FamilyRec,
-    husbies: Vec<IndRef>,
-    wifes: Vec<IndRef>,
-    children: Vec<IndRef>,
-    available_people: Vec<IndRef>,
-}
-
-#[derive(Template)]
-#[template(path = "password.html")]
-struct PasswordTpl {
-    forced: bool,
-    error: Option<String>,
-}
-
-#[derive(Template)]
-#[template(path = "admin.html")]
-struct AdminTpl<'a> {
-    session: &'a Session,
-    flash: Option<String>,
-    error: Option<String>,
-    users: Vec<(i64, String, String, bool, Option<String>)>,
-    people: Vec<IndRef>,
 }
 
 // ---------------------------------------------------------------- state
@@ -452,6 +286,11 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
         header::HeaderValue::from_static("sid=; Path=/; Max-Age=0"),
     );
     resp
+}
+
+#[derive(serde::Deserialize)]
+struct AdminVerifyForm {
+    password: String,
 }
 
 // ---------------------------------------------------------------- tree routes
@@ -1636,7 +1475,10 @@ async fn admin_reset_password(
     }
     let changed = state.db.reset_password(form.id, &form.password).await?;
     let (flash, error) = if changed {
-        (Some("Password reset — the user must change it on next login.".into()), None)
+        (
+            Some("Password reset — the user must change it on next login.".into()),
+            None,
+        )
     } else {
         (None, Some("No such user.".to_string()))
     };
@@ -1690,6 +1532,74 @@ async fn admin_import_gedcom(
             .await
         }
     }
+}
+async fn download_gedcom(
+    State(state): State<AppState>,
+    Extension(session): Extension<Session>,
+) -> Result<Response, AppError> {
+    require_admin(&session)?;
+
+    let gedcom = state.store.export().await.map_err(|e| {
+        tracing::error!("Failed to export GEDCOM: {e}");
+        AppError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to export family tree.".into(),
+        )
+    })?;
+
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/octet-stream"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"family_tree.ged\"",
+            ),
+        ],
+        gedcom,
+    )
+        .into_response())
+}
+async fn admin_clear_tree(
+    State(state): State<AppState>,
+    Extension(session): Extension<Session>,
+    Form(form): Form<AdminVerifyForm>,
+) -> Result<impl IntoResponse, AppError> {
+    require_admin(&session)?;
+
+    // Re-authenticate the current admin.
+    let authenticated = state
+        .db
+        .authenticate(&session.username, &form.password)
+        .await
+        .map_err(|e| {
+            AppError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Authentication failed: {e}"),
+            )
+        })?;
+
+    match authenticated {
+        Some(user) if user.user_id == session.user_id && user.role == Role::Admin => {}
+        _ => {
+            return Err(AppError(
+                StatusCode::UNAUTHORIZED,
+                "Incorrect password. Please try again.".into(),
+            ));
+        }
+    }
+
+    // Clear the GEDCOM file and in-memory tree.
+    state.store.clear().await.map_err(|e| {
+        tracing::error!("Failed to clear family tree: {e}");
+        AppError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to clear the family tree.".into(),
+        )
+    })?;
+
+    tracing::warn!("Admin {} cleared the family tree", session.username);
+
+    Ok(Redirect::to("/admin"))
 }
 
 // ---------------------------------------------------------------- tree data (for D3)
@@ -2172,7 +2082,11 @@ async fn serve_static(Path(file): Path<String>) -> Response {
 
 /// Liveness probe: no auth required, so container/VM health checks can hit it.
 async fn health() -> Response {
-    ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], "pong").into_response()
+    (
+        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+        "pong",
+    )
+        .into_response()
 }
 
 // ---------------------------------------------------------------- main
@@ -2245,6 +2159,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/admin/users/delete", post(admin_delete_user))
         .route("/admin/users/password", post(admin_reset_password))
         .route("/admin/gedcom", post(admin_import_gedcom))
+        .route("/admin/gedcom/clear", post(admin_clear_tree))
+        .route("/admin/gedcom", get(download_gedcom))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             auth_middleware,

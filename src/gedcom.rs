@@ -334,7 +334,9 @@ pub fn remove_individual(tree: &mut Tree, id: &str) -> bool {
         .families
         .values()
         .filter(|f| {
-            f.husband.as_deref() == Some(id) || f.wife.as_deref() == Some(id) || f.children.iter().any(|c| c == id)
+            f.husband.as_deref() == Some(id)
+                || f.wife.as_deref() == Some(id)
+                || f.children.iter().any(|c| c == id)
         })
         .map(|f| f.id.clone())
         .collect();
@@ -558,6 +560,17 @@ impl Store {
             tree: RwLock::new(tree),
             write_lock: RwLock::new(()),
         }))
+    }
+
+    pub async fn clear(&self) -> anyhow::Result<()> {
+        let empty = GedcomWriter::new().write_to_string(&GedcomData::default())?;
+        self.replace(&empty).await
+    }
+
+    pub async fn export(&self) -> anyhow::Result<String> {
+        tokio::fs::read_to_string(&self.path)
+            .await
+            .map_err(Into::into)
     }
 
     async fn write_empty(path: &Path) -> anyhow::Result<()> {

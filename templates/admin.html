@@ -132,6 +132,19 @@
     </div>
   </form>
 </div>
+
+<div class="card p-4 mt-3">
+  <h2 class="h6 mb-1">Download GEDCOM</h2>
+  <p class="text-body-secondary small mb-3">
+    Download the current GEDCOM file. This will not affect the existing tree.
+  </p>
+  <form method="get" action="/admin/gedcom">
+    <button class="btn btn-outline-primary mt-3" type="submit">
+      Download GEDCOM
+    </button>
+  </form>
+</div>
+
 <div class="card p-4 mt-3">
   <h2 class="h6 mb-1">Replace GEDCOM</h2>
   <p class="text-body-secondary small mb-3">
@@ -144,6 +157,22 @@
       placeholder="0 HEAD&#10;1 CHAR UTF-8&#10;0 @I1@ INDI&#10;..."></textarea>
     <button class="btn btn-outline-danger mt-3" type="submit">
       Import &amp; overwrite GEDCOM
+    </button>
+  </form>
+</div>
+
+<div class="card p-4 mt-3">
+  <h2 class="h6 mb-1">Clear tree</h2>
+  <p class="text-body-secondary small mb-3">
+    Permanently delete the entire family tree. This action cannot be undone.
+  </p>
+  <form method="post" action="/admin/gedcom/clear"
+    data-confirm="Permanently delete the entire family tree? This cannot be undone.">
+    <label class="form-label" for="clearPassword">Admin password</label>
+    <input class="form-control" id="clearPassword" name="password" type="password" autocomplete="current-password"
+      required />
+    <button class="btn btn-danger mt-3" type="submit">
+      Clear entire tree
     </button>
   </form>
 </div>

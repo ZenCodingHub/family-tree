@@ -122,9 +122,6 @@ document.addEventListener("DOMContentLoaded", async () => {
   // =========================================================================
   const container = document.getElementById("tree-container");
   const starterSelect = document.getElementById("starter-select");
-  const starterIdInput = document.getElementById("starter-id-input");
-  const searchInput = document.getElementById("search-input");
-  const clearSearchBtn = document.getElementById("clear-search-btn");
   const sidebar = document.getElementById("profile-sidebar");
   const drawer = document.getElementById("unlinked-drawer");
   const unlinkedGrid = document.getElementById("unlinked-grid");
@@ -152,7 +149,8 @@ document.addEventListener("DOMContentLoaded", async () => {
   let currentSidebarId = null;
   let hoveredPersonId = null;
 
-  // Populate Starter ID dropdown
+  // Populate Starter ID dropdown (bootstrap-select live search is initialized
+  // on DOMContentLoaded by app.js, after these options are added).
   allSortedNodes.forEach((p) => {
     const opt = document.createElement("option");
     opt.value = p.id;
@@ -162,6 +160,9 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (p.id === starterId) opt.selected = true;
     starterSelect.appendChild(opt);
   });
+  // app.js already initialized select.selectpickers on DOMContentLoaded, before
+  // these options existed; rebuild the widget so its search index is populated.
+  $(starterSelect).selectpicker("refresh");
 
   // =========================================================================
   // 4. D3 SVG Setup, Layout & Hover Glow Logic
@@ -247,10 +248,12 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   function setStarter(id, fit = true) {
     if (!nodeMap.has(id)) return;
+
     starterId = id;
     visibleIds = new Set([starterId]);
-    starterSelect.value = starterId;
-    starterIdInput.value = "";
+
+    $(starterSelect).selectpicker("val", id);
+
     renderTree(fit);
   }
 
@@ -546,8 +549,8 @@ document.addEventListener("DOMContentLoaded", async () => {
         const pCenterX =
           g.pPositions.length >= 2
             ? (Math.min(...g.pPositions.map((p) => p.x)) +
-                Math.max(...g.pPositions.map((p) => p.x + CARD_W))) /
-              2
+              Math.max(...g.pPositions.map((p) => p.x + CARD_W))) /
+            2
             : g.pPositions[0].x + CARD_W / 2;
         const pStartY =
           g.pPositions.length >= 2
@@ -731,7 +734,6 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (shouldFit) {
       fitToScreen(true);
     }
-    applySearch();
     if (hoveredPersonId) applyHoverGlow(hoveredPersonId);
   }
 
@@ -758,19 +760,9 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
 
   // Toolbar & Zoom Listeners
-  starterSelect.addEventListener("change", (e) =>
+  starterSelect.addEventListener("changed.bs.select", (e) =>
     setStarter(e.target.value, true),
   );
-  document.getElementById("start-id-btn").addEventListener("click", () => {
-    const val = starterIdInput.value.trim();
-    if (nodeMap.has(val)) setStarter(val, true);
-  });
-  starterIdInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      const val = e.target.value.trim();
-      if (nodeMap.has(val)) setStarter(val, true);
-    }
-  });
   document
     .getElementById("expand-all-btn")
     .addEventListener("click", expandAllConnected);
@@ -1018,41 +1010,6 @@ document.addEventListener("DOMContentLoaded", async () => {
   });
   document.getElementById("close-sidebar-btn").addEventListener("click", () => {
     sidebar.classList.add("sidebar-hidden");
-  });
-
-  // =========================================================================
-  // 7. Live Search & Highlight
-  // =========================================================================
-  function applySearch() {
-    const q = searchInput.value.trim().toLowerCase();
-    clearSearchBtn.classList.toggle("d-none", !q);
-
-    cards.each(function (d) {
-      const match =
-        !q ||
-        d.name.toLowerCase().includes(q) ||
-        d.id.toLowerCase().includes(q);
-      d3.select(this)
-        .classed("highlighted", Boolean(q && match))
-        .classed("dimmed", Boolean(q && !match));
-    });
-
-    document.querySelectorAll(".unlinked-card").forEach((el) => {
-      const p = nodeMap.get(el.dataset.id);
-      const match =
-        !q ||
-        p.name.toLowerCase().includes(q) ||
-        p.id.toLowerCase().includes(q);
-      el.classList.toggle("search-hit", Boolean(q && match));
-      el.classList.toggle("search-miss", Boolean(q && !match));
-    });
-  }
-
-  searchInput.addEventListener("input", applySearch);
-  clearSearchBtn.addEventListener("click", () => {
-    searchInput.value = "";
-    applySearch();
-    searchInput.focus();
   });
 
   // Initial render
