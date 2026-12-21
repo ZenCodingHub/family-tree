@@ -316,6 +316,46 @@ pub fn reindex(tree: &mut Tree) {
     }
 }
 
+/// Remove an individual from the tree and clean up every reference to them:
+/// FAMC/FAMS links on other individuals, HUSB/WIFE/CHIL slots in families,
+/// and any family left without spouses or children (it no longer describes a
+/// relationship). Returns false when the individual does not exist.
+pub fn remove_individual(tree: &mut Tree, id: &str) -> bool {
+    if tree.individuals.remove(id).is_none() {
+        return false;
+    }
+    for p in tree.individuals.values_mut() {
+        if p.famc.as_deref() == Some(id) {
+            p.famc = None;
+        }
+        p.fams.retain(|f| f != id);
+    }
+    let empty_families: Vec<String> = tree
+        .families
+        .values()
+        .filter(|f| {
+            f.husband.as_deref() == Some(id) || f.wife.as_deref() == Some(id) || f.children.iter().any(|c| c == id)
+        })
+        .map(|f| f.id.clone())
+        .collect();
+    for fam_id in empty_families {
+        if let Some(f) = tree.families.get_mut(&fam_id) {
+            if f.husband.as_deref() == Some(id) {
+                f.husband = None;
+            }
+            if f.wife.as_deref() == Some(id) {
+                f.wife = None;
+            }
+            f.children.retain(|c| c != id);
+            if f.husband.is_none() && f.wife.is_none() && f.children.is_empty() {
+                tree.families.remove(&fam_id);
+            }
+        }
+    }
+    reindex(tree);
+    true
+}
+
 fn make_detail(
     ev: Event,
     date: Option<&str>,
@@ -556,6 +596,21 @@ impl Store {
         *self.data.write().await = new_data;
         Ok(true)
     }
+
+    /// Replace the entire GEDCOM with `text`. The text must parse; the file,
+    /// read model, and write-side data are all updated atomically under the
+    /// same lock as `mutate`.
+    pub async fn replace(&self, text: &str) -> anyhow::Result<()> {
+        let (data, tree) = parse(text)?;
+        let _write = self.write_lock.write().await;
+        let tmp = self.path.with_extension("ged.tmp");
+        tokio::fs::write(&tmp, text).await?;
+        tokio::fs::rename(&tmp, &self.path).await?;
+        *self.data.write().await = data;
+        *self.tree.write().await = tree;
+        tracing::info!("replaced GEDCOM at {}", self.path.display());
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -587,6 +642,31 @@ mod tests {
         assert_eq!(tree2.fam("F1").unwrap().children, vec!["I3".to_string()]);
         // non-individual/family records (header/TRLR) survive
         assert!(!data2.individuals.is_empty());
+    }
+
+    #[test]
+    fn removes_individual_and_cleans_references() {
+        let (_, mut tree) = parse(SAMPLE).unwrap();
+        assert!(remove_individual(&mut tree, "I3"));
+        // gone from the individuals...
+        assert!(!tree.individuals.contains_key("I3"));
+        // ...and the parent-child links are rebuilt without them
+        assert!(!tree.parents_of.contains_key("I3"));
+        // F1 still describes a couple, so it survives
+        let f1 = tree.fam("F1").unwrap();
+        assert_eq!(f1.children, Vec::<String>::new());
+        assert_eq!(f1.husband.as_deref(), Some("I1"));
+
+        // Removing one spouse leaves a couple too.
+        assert!(remove_individual(&mut tree, "I2"));
+        let f1 = tree.fam("F1").unwrap();
+        assert_eq!(f1.wife, None);
+
+        // Removing the last spouse empties the family out entirely.
+        assert!(remove_individual(&mut tree, "I1"));
+        assert!(!tree.families.contains_key("F1"));
+        assert!(tree.individuals.is_empty());
+        assert!(!remove_individual(&mut tree, "nope"));
     }
 
     #[test]

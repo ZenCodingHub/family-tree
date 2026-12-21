@@ -88,3 +88,13 @@
     <button class="btn btn-primary mt-3" type="submit">Create account</button>
   </form>
 </div>
+<div class="card p-4 mt-3">
+  <h2 class="h6 mb-1">Replace GEDCOM</h2>
+  <p class="text-body-secondary small mb-3">Paste the full contents of a .ged file below. Importing overwrites <code>family_tree.ged</code> completely — the current tree will be lost.</p>
+  <form method="post" action="/admin/gedcom"
+        data-confirm="Replace the entire GEDCOM with the pasted text? The current tree will be overwritten.">
+    <textarea class="form-control font-monospace" name="gedcom" rows="15" required
+              placeholder="0 HEAD&#10;1 CHAR UTF-8&#10;0 @I1@ INDI&#10;..."></textarea>
+    <button class="btn btn-outline-danger mt-3" type="submit">Import &amp; overwrite GEDCOM</button>
+  </form>
+</div>

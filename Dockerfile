@@ -3,9 +3,7 @@ FROM cgr.dev/chainguard/rust:latest AS builder
 WORKDIR /app
 
 COPY Cargo.toml Cargo.lock ./
-RUN mkdir -p src && printf 'fn main() {}\n' > src/main.rs
 
-RUN cargo build --release
 COPY static ./static
 COPY templates ./templates
 

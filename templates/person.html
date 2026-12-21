@@ -7,7 +7,13 @@
       <div class="text-body-secondary small">{{ ind.sex_label() }}{% if !ind.birt_date.is_none() %} · born {{ ind.birt_date.as_deref().unwrap_or("") }}{% endif %}</div>
     </div>
     {% if session_role == "admin" || session_role == "editor" %}
-    <a class="btn btn-sm btn-outline-primary text-decoration-none" href="/p/{{ ind.id }}/edit">✏️ Edit</a>
+    <div class="d-flex gap-2">
+      <a class="btn btn-sm btn-outline-primary text-decoration-none" href="/p/{{ ind.id }}/edit">✏️ Edit</a>
+      <form method="post" action="/p/{{ ind.id }}/delete"
+            data-confirm="Delete {{ ind.name() }}? This removes them from family_tree.ged and cannot be undone.">
+        <button class="btn btn-sm btn-outline-danger" type="submit">🗑 Delete</button>
+      </form>
+    </div>
     {% endif %}
   </div>
 

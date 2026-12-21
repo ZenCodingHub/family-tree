@@ -5,6 +5,16 @@ GEDCOM file, stores users and sessions in SQLite, and serves a server-rendered
 UI (Askama templates) with an interactive tree view — no JavaScript framework
 required.
 
+## Contents
+
+- [Features](#features)
+- [Tech stack](#tech-stack)
+- [Getting started](#getting-started)
+  - [Starter account](#starter-account)
+  - [Docker](#docker)
+  - [From source](#from-source)
+  - [Configuration](#configuration)
+
 ## Features
 
 - **GEDCOM support** — import/export via `family_tree.ged` (parsed with [`ged_io`](https://crates.io/crates/ged_io))
@@ -20,28 +30,21 @@ Rust (edition 2024) · [Axum](https://github.com/tokio-rs/axum) · [SQLx](https:
 
 ## Getting started
 
-### From source
+### Starter account
 
-```sh
-cargo run
-```
+On first start the app seeds a single admin account:
 
-The app listens on `PORT` (default `8088`). On first start it creates the data
-folder, database, and seed files automatically.
+| Username | Password |
+| -------- | -------- |
+| `admin`  | `admin`  |
 
-Log in with the default account **admin / admin** — you'll be asked to choose a
-new password immediately.
+Log in at `/login` with **admin / admin** — you'll be immediately redirected to
+the password change page and asked to pick a new one (minimum 8 characters)
+before you can use the rest of the app. From then on, create additional users
+with viewer/editor/admin roles under **Admin** in the navbar.
 
-### Configuration
-
-Environment variables (or a `.env` file):
-
-| Variable      | Default                     | Purpose                          |
-| ------------- | --------------------------- | -------------------------------- |
-| `PORT`        | `8088`                      | HTTP listen port                 |
-| `DATA_FOLDER` | `./data`                    | Where the DB and GEDCOM live     |
-| `DB_NAME`     | `family_tree.db`            | SQLite database filename         |
-| `GED_NAME`    | `family_tree.ged`           | GEDCOM filename                  |
+> ⚠️ Change the starter password right away — `admin`/`admin` is widely known
+> to bots that scan for exposed ports.
 
 ### Docker
 
@@ -66,8 +69,23 @@ volumes:
 
 The image runs as non-root user `65532` and expects data in `/app/data`.
 
-## Releasing
+### From source
 
-Run `python scripts/release.py` on a clean `main` branch. The script bumps the
-version, creates and pushes a `v*` tag, which triggers the Docker release
-workflow that builds and publishes the image to GitHub Container Registry.
+```sh
+cargo run
+```
+
+The app listens on `PORT` (default `8088`). On first start it creates the data
+folder, database, and seed files automatically. Then log in with the starter
+account — see [Starter account](#starter-account).
+
+### Configuration
+
+Environment variables (or a `.env` file):
+
+| Variable      | Default                     | Purpose                          |
+| ------------- | --------------------------- | -------------------------------- |
+| `PORT`        | `8088`                      | HTTP listen port                 |
+| `DATA_FOLDER` | `./data`                    | Where the DB and GEDCOM live     |
+| `DB_NAME`     | `family_tree.db`            | SQLite database filename         |
+| `GED_NAME`    | `family_tree.ged`           | GEDCOM filename                  |

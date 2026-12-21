@@ -718,6 +718,12 @@ document.addEventListener("DOMContentLoaded", async () => {
 
         sidebar.classList.remove("sidebar-hidden");
 
+        const editBtn = document.getElementById("sb-edit-btn");
+        if (editBtn) {
+            // Keep the edit link pointing at whoever's profile is open.
+            editBtn.href = "/p/" + encodeURIComponent(id) + "/edit";
+        }
+
         const accent = getAccentColor(person);
         const avatarBg = getAvatarBg(person);
         const sbAvatar = document.getElementById("sb-avatar");

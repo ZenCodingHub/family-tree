@@ -113,3 +113,14 @@
       href="{% if ind.id.is_empty() %}/{% else %}/p/{{ ind.id }}{% endif %}">Cancel</a>
   </div>
 </form>
+
+{% if !ind.id.is_empty() %}
+<div class="card p-4 mt-3 border-danger-subtle">
+  <h2 class="h6 text-danger mb-1">Danger zone</h2>
+  <p class="text-body-secondary small mb-3">Deleting removes {{ ind.name() }} from family_tree.ged. Relationship links are cleaned up; this cannot be undone.</p>
+  <form method="post" action="/p/{{ ind.id }}/delete"
+        data-confirm="Delete {{ ind.name() }}? This removes them from family_tree.ged and cannot be undone.">
+    <button class="btn btn-outline-danger btn-sm" type="submit">🗑 Delete this person</button>
+  </form>
+</div>
+{% endif %}

@@ -310,6 +310,14 @@ impl Db {
             .await?;
         Ok(())
     }
+
+    pub async fn delete_expired_sessions(&self) -> anyhow::Result<()> {
+        sqlx::query("DELETE FROM sessions WHERE expires_at <= ?")
+            .bind(Utc::now().to_rfc3339())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
 }
 #[cfg(test)]
 mod tests {

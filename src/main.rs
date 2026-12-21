@@ -13,8 +13,10 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
 };
+use chrono::Utc;
+use cron_tab::AsyncCron;
 use db::{Db, Role, Session};
-use gedcom::{FamilyRec, Person, Store, Tree};
+use gedcom::{FamilyRec, Person, Store, Tree, remove_individual};
 use serde::Serialize;
 
 type AppResult<T> = Result<T, AppError>;
@@ -597,6 +599,16 @@ async fn family(
 
 async fn roots(State(state): State<AppState>, ext: axum::http::Extensions) -> AppResult<Response> {
     let session = ext_session(&ext)?;
+    roots_page(&state, &session, None).await
+}
+
+/// Render the roots listing, optionally carrying a flash message (used after
+/// mutations such as deleting a person).
+async fn roots_page(
+    state: &AppState,
+    session: &Session,
+    flash: Option<String>,
+) -> AppResult<Response> {
     let tree = state.store.tree().await;
     // Roots: families where neither spouse has parents in this tree.
     let mut roots = Vec::new();
@@ -630,7 +642,32 @@ async fn roots(State(state): State<AppState>, ext: axum::http::Extensions) -> Ap
     }
     roots.sort_by(|a, b| b.member_count.cmp(&a.member_count));
     let body = RootsTpl { roots }.render().map_err(template_error)?;
-    Ok(Layout::render(&session, "RootFamilies", body, None))
+    Ok(Layout::render(session, "RootFamilies", body, flash))
+}
+
+/// Delete a person from the GEDCOM. Their relationship links (parents,
+/// spouses, children) are cleaned up and any family left without members is
+/// removed with them.
+async fn delete_person(
+    State(state): State<AppState>,
+    ext: axum::http::Extensions,
+    Path(id): Path<String>,
+) -> AppResult<Response> {
+    let session = ext_session(&ext)?;
+    require_edit(&session)?;
+    let ind_id = norm_xref(&id);
+    let ok = {
+        let ind_id = ind_id.clone();
+        state
+            .store
+            .mutate(move |tree| remove_individual(tree, &ind_id))
+            .await?
+    };
+    if !ok {
+        return Err(AppError(StatusCode::NOT_FOUND, "person not found".into()));
+    }
+    tracing::info!("deleted person {ind_id}");
+    roots_page(&state, &session, Some(format!("{ind_id} deleted."))).await
 }
 
 // ---------------------------------------------------------------- edit routes
@@ -1454,19 +1491,29 @@ async fn admin_page(
 ) -> AppResult<Response> {
     let session = ext_session(&ext)?;
     require_admin(&session)?;
-    let users = state.db.list_users().await?;
+    admin_render(&state, &session, None, None).await
+}
+
+/// Render the admin page (user list + forms) with optional flash/error.
+async fn admin_render(
+    state: &AppState,
+    session: &Session,
+    flash: Option<String>,
+    error: Option<String>,
+) -> AppResult<Response> {
+    let users = state.db.list_users().await.unwrap_or_default();
     let tree = state.store.tree().await;
     let people = all_people_refs(&tree);
     let body = AdminTpl {
-        session: &session,
-        flash: None,
-        error: None,
+        session,
+        flash,
+        error,
         users,
         people,
     }
     .render()
     .map_err(template_error)?;
-    Ok(Layout::render(&session, "Admin", body, None))
+    Ok(Layout::render(session, "Admin", body, None))
 }
 
 #[derive(serde::Deserialize)]
@@ -1488,19 +1535,7 @@ async fn admin_create_user(
     let session = ext_session(&ext)?;
     require_admin(&session)?;
     let render_page = |flash: Option<String>, error: Option<String>| async {
-        let users = state.db.list_users().await.unwrap_or_default();
-        let tree = state.store.tree().await;
-        let people = all_people_refs(&tree);
-        let body = AdminTpl {
-            session: &session,
-            flash,
-            error,
-            users,
-            people,
-        }
-        .render()
-        .map_err(template_error)?;
-        Ok(Layout::render(&session, "Admin", body, None))
+        admin_render(&state, &session, flash, error).await
     };
     let username = form.username.trim().to_string();
     if username.is_empty()
@@ -1572,19 +1607,56 @@ async fn admin_delete_user(
             (None, Some("No such user.".into()))
         }
     };
-    let users = state.db.list_users().await?;
-    let tree = state.store.tree().await;
-    let people = all_people_refs(&tree);
-    let body = AdminTpl {
-        session: &session,
-        flash,
-        error,
-        users,
-        people,
+    admin_render(&state, &session, flash, error).await
+}
+
+#[derive(serde::Deserialize)]
+struct ImportGedcomForm {
+    gedcom: String,
+}
+
+/// Replace the current GEDCOM with user-supplied text. The import is parsed
+/// before anything is written, so invalid input leaves the tree untouched.
+async fn admin_import_gedcom(
+    State(state): State<AppState>,
+    ext: axum::http::Extensions,
+    Form(form): Form<ImportGedcomForm>,
+) -> AppResult<Response> {
+    let session = ext_session(&ext)?;
+    require_admin(&session)?;
+    if form.gedcom.trim().is_empty() {
+        return admin_render(
+            &state,
+            &session,
+            None,
+            Some("Paste the GEDCOM text first.".to_string()),
+        )
+        .await;
     }
-    .render()
-    .map_err(template_error)?;
-    Ok(Layout::render(&session, "Admin", body, None))
+    match state.store.replace(&form.gedcom).await {
+        Ok(()) => {
+            tracing::info!("GEDCOM replaced via admin import");
+            admin_render(
+                &state,
+                &session,
+                Some("GEDCOM imported and saved.".to_string()),
+                None,
+            )
+            .await
+        }
+        Err(e) => {
+            let msg = format!("{e:#}");
+            admin_render(
+                &state,
+                &session,
+                None,
+                Some(format!(
+                    "Import failed — the current GEDCOM was left unchanged. {msg}"
+                )),
+            )
+            .await
+        }
+    }
 }
 
 // ---------------------------------------------------------------- tree data (for D3)
@@ -2085,10 +2157,27 @@ async fn main() -> anyhow::Result<()> {
     let store = Store::load(ged_path.to_string_lossy().as_ref()).await?;
     let state = AppState { db, store };
 
+    // Nightly cleanup of expired sessions (sec min hour day month weekday year).
+    let mut cron = AsyncCron::new(Utc);
+    cron.add_fn("0 30 3 * * * *", {
+        let db = state.db.clone();
+        move || {
+            let db = db.clone();
+            async move {
+                if let Err(e) = db.delete_expired_sessions().await {
+                    tracing::warn!("expired-session cleanup failed: {e:#}");
+                }
+            }
+        }
+    })
+    .await?;
+    cron.start().await;
+
     let protected = Router::new()
         .route("/", get(index))
         .route("/p/new", get(new_person_form).post(add_person))
         .route("/p/{id}", get(person))
+        .route("/p/{id}/delete", post(delete_person))
         .route(
             "/p/{id}/edit",
             get(edit_person_page).post(edit_person_submit),
@@ -2114,6 +2203,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/admin", get(admin_page))
         .route("/admin/users", post(admin_create_user))
         .route("/admin/users/delete", post(admin_delete_user))
+        .route("/admin/gedcom", post(admin_import_gedcom))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             auth_middleware,

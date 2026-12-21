@@ -161,6 +161,9 @@
 
         <!-- Make starter & quick expand actions -->
         <div class="mb-3">
+          {% if role == "admin" || role == "editor" %}
+          <a id="sb-edit-btn" class="btn btn-outline-primary btn-sm w-100 mb-2 text-decoration-none" href="/p/new/edit">✏️ Edit this person</a>
+          {% endif %}
           <button id="sb-make-starter-btn" class="btn btn-success btn-sm w-100 mb-2" type="button">Make Starter / Focus</button>
           <div class="btn-group w-100" role="group" aria-label="Expand relatives">
             <button id="sb-exp-parents" class="btn btn-sm btn-outline-secondary" type="button">&uarr; Parents</button>
