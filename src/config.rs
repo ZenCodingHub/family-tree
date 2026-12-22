@@ -11,7 +11,10 @@ use std::{path::PathBuf, sync::OnceLock};
 /// `on` (case-insensitive); anything else falsy or unset yields `default`.
 fn env_bool(key: &str, default: bool) -> bool {
     match std::env::var(key) {
-        Ok(v) => matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"),
+        Ok(v) => matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        ),
         Err(_) => default,
     }
 }
@@ -34,11 +37,7 @@ fn env_num<T: std::str::FromStr>(key: &str, default: T) -> T {
 
 /// Clamp a parsed value below `minimum` back to `default`.
 fn clamped(value: i64, minimum: i64, default: i64) -> i64 {
-    if value >= minimum {
-        value
-    } else {
-        default
-    }
+    if value >= minimum { value } else { default }
 }
 
 #[derive(Debug)]
@@ -51,6 +50,8 @@ pub struct Config {
     pub ged_name: String,
     /// HTTP listen port (`PORT`).
     pub port: u16,
+    /// Hostname or IP address to bind the HTTP server to (`HOST`).
+    pub host: String,
     /// Days to retain audit entries and revoked invites (`AUDIT_RETENTION`).
     pub audit_retention_days: i64,
     /// Whether audit logging is enabled (inverted `AUDIT_DISABLED`).
@@ -73,6 +74,7 @@ impl Config {
                 clamped(days, 1, 7)
             },
             audit_enabled: !env_bool("AUDIT_DISABLED", false),
+            host: env_or("HOST", "0.0.0.0"),
             show_footer: !env_bool("DISABLE_FOOTER", false),
             allow_search_engines: env_bool("ALLOW_SEARCH_ENGINES", false),
         }

@@ -3,8 +3,6 @@ mod db;
 mod gedcom;
 mod templates;
 
-
-
 use rand::seq::IteratorRandom;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -1791,7 +1789,8 @@ async fn admin_create_invite(
         &state,
         &session,
         Some(format!(
-            "Invite link created ({}) — share: /invite/{token}", role.as_str()
+            "Invite link created ({}) — share: /invite/{token}",
+            role.as_str()
         )),
         None,
     )
@@ -1811,7 +1810,10 @@ async fn admin_revoke_invite(
 ) -> AppResult<Response> {
     let session = ext_session(&ext)?;
     require_admin(&session)?;
-    let n = state.db.revoke_invite_links(&[form.token.trim().to_string()]).await?;
+    let n = state
+        .db
+        .revoke_invite_links(&[form.token.trim().to_string()])
+        .await?;
     state
         .db
         .audit_for(
@@ -1975,7 +1977,11 @@ async fn invite_signup_submit(
             &form.password,
             role,
             true,
-            if bp.is_empty() { None } else { Some(bp.as_str()) },
+            if bp.is_empty() {
+                None
+            } else {
+                Some(bp.as_str())
+            },
         )
         .await
     {
@@ -1999,15 +2005,19 @@ async fn invite_signup_submit(
                         let mut resp = Redirect::to("/account/settings").into_response();
                         resp.headers_mut().insert(
                             header::SET_COOKIE,
-                            header::HeaderValue::from_str(&set_cookie(&sess_token, Some(14 * 24 * 3600)))
-                                .expect("valid cookie"),
+                            header::HeaderValue::from_str(&set_cookie(
+                                &sess_token,
+                                Some(14 * 24 * 3600),
+                            ))
+                            .expect("valid cookie"),
                         );
                         resp
                     }
                     Err(e) => (
                         StatusCode::INTERNAL_SERVER_ERROR,
                         format!("Account created but sign-in failed: {e}"),
-                    ).into_response(),
+                    )
+                        .into_response(),
                 },
                 _ => {
                     // Sign-in did not resolve; still tell them the account exists.
@@ -2026,7 +2036,14 @@ async fn invite_signup_submit(
         Ok(false) => {
             state
                 .db
-                .audit(None, Some(&username), "user.create", Some(&token), None, "failure")
+                .audit(
+                    None,
+                    Some(&username),
+                    "user.create",
+                    Some(&token),
+                    None,
+                    "failure",
+                )
                 .await
                 .ok();
             render_invite_page(
@@ -2040,7 +2057,8 @@ async fn invite_signup_submit(
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("Could not create account: {e}"),
-        ).into_response(),
+        )
+            .into_response(),
     }
 }
 
@@ -2781,7 +2799,10 @@ async fn main() -> anyhow::Result<()> {
 
     let app = Router::new()
         .route("/login", get(login_page).post(login_submit))
-        .route("/invite/{token}", get(invite_signup_page).post(invite_signup_submit))
+        .route(
+            "/invite/{token}",
+            get(invite_signup_page).post(invite_signup_submit),
+        )
         .route("/logout", get(logout))
         .route("/healthz", get(health))
         .route("/robots.txt", get(robots_txt))
@@ -2791,8 +2812,9 @@ async fn main() -> anyhow::Result<()> {
         .with_state(state);
 
     let port = crate::config::get().port;
-    let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}")).await?;
-    tracing::info!("version {APP_VERSION}, listening on http://0.0.0.0:{port}");
+    let host = crate::config::get().host.clone();
+    let listener = tokio::net::TcpListener::bind(format!("{host}:{port}")).await?;
+    tracing::info!("version {APP_VERSION}, listening on http://{host}:{port}");
     axum::serve(listener, app)
         .with_graceful_shutdown(async {
             tokio::signal::ctrl_c().await.ok();
@@ -2858,10 +2880,8 @@ mod tests {
         for id in ["C", "F", "M"] {
             tree.individuals.insert(id.into(), person(id));
         }
-        tree.families.insert(
-            "F1".into(),
-            family("F1", "F", "M", &["C"]),
-        );
+        tree.families
+            .insert("F1".into(), family("F1", "F", "M", &["C"]));
         gedcom::reindex(&mut tree);
 
         apply_relations(&mut tree, "C", &form("", "")).unwrap();
@@ -2878,14 +2898,18 @@ mod tests {
         for id in ["C", "F", "M"] {
             tree.individuals.insert(id.into(), person(id));
         }
-        tree.families.insert("F1".into(), family("F1", "F", "M", &["C"]));
+        tree.families
+            .insert("F1".into(), family("F1", "F", "M", &["C"]));
         gedcom::reindex(&mut tree);
 
         // Simulate a second stray link onto a half-built family (the bug the
         // old code could leave behind): unlink nothing first, just save again.
         apply_relations(&mut tree, "C", &form("F", "M")).unwrap();
         assert_eq!(tree.families.len(), 1);
-        assert_eq!(tree.child_of.get("C").map(|v| v.clone()), Some(vec!["F1".to_string()]));
+        assert_eq!(
+            tree.child_of.get("C").map(|v| v.clone()),
+            Some(vec!["F1".to_string()])
+        );
         assert_eq!(tree.fam("F1").unwrap().children, vec!["C".to_string()]);
     }
 
