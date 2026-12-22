@@ -10,7 +10,6 @@ required.
 - [Features](#features)
 - [Audit log](#audit-log)
 - [Invite links](#invite-links)
-- [Tech stack](#tech-stack)
 - [Getting started](#getting-started)
   - [Starter account](#starter-account)
   - [Docker](#docker)
@@ -49,10 +48,6 @@ access (never admin), copy or revoke it at any time. The recipient opens the
 link, picks a username, password (min 8 characters), and their base person, and
 is signed in immediately with a forced password change on next use. Revoked or
 invalid links return 404.
-
-## Tech stack
-
-Rust (edition 2024) · [Axum](https://github.com/tokio-rs/axum) · [SQLx](https://github.com/langfield/sqlx) + SQLite · [Askama](https://getaskama.org) templates · Tokió
 
 ## Getting started
 
