@@ -24,8 +24,9 @@ use gedcom::{FamilyRec, Person, Store, Tree, remove_individual};
 use serde::Serialize;
 
 use crate::templates::{
-    AdminTpl, AuditTpl, EditFamilyTpl, EditPersonTpl, FamilyTpl, IndRef, Layout, LoginTpl,
-    PasswordTpl, PersonTpl, RootInfo, RootsTpl, TreeTpl, html_response,
+    AdminTpl, AuditTpl, EditFamilyTpl, EditPersonTpl, ErrorPage, FamilyTpl, IndRef,
+    InviteSignupTpl, Layout, LoginTpl, PasswordTpl, PersonTpl, RootInfo, RootsTpl, SettingsTpl,
+    TreeTpl, html_response,
 };
 
 /// Build version embedded at Docker build time (ARG APP_VERSION=${{ github.sha }}).
@@ -65,16 +66,6 @@ fn status_text(code: StatusCode) -> &'static str {
         StatusCode::UNPROCESSABLE_ENTITY => "Cannot Save",
         _ => "Error",
     }
-}
-
-#[derive(Template)]
-#[template(path = "error.html")]
-struct ErrorPage {
-    title: String,
-    message: String,
-    style_css: &'static str,
-    favicon_ico: &'static str,
-    robots: &'static str,
 }
 
 impl From<sqlx::Error> for AppError {
@@ -1865,16 +1856,6 @@ async fn admin_audit_page(
 
 // ---------------------------------------------------------------- invite signup (public)
 
-#[derive(Template)]
-#[template(path = "invite.html")]
-struct InviteSignupTpl {
-    token: String,
-    role_label: &'static str,
-    error: Option<String>,
-    username: String,
-    people: Vec<IndRef>,
-}
-
 fn render_invite_page(
     token: &str,
     role_label: &'static str,
@@ -2479,17 +2460,6 @@ fn all_people_refs(tree: &Tree) -> Vec<IndRef> {
 }
 
 // ---------------------------------------------------------------- settings
-
-#[derive(Template)]
-#[template(path = "settings.html")]
-struct SettingsTpl {
-    forced: bool,
-    error: Option<String>,
-    info: Option<String>,
-    base_person: Option<String>,
-    base_person_name: Option<String>,
-    people: Vec<IndRef>,
-}
 
 async fn settings_page(
     State(state): State<AppState>,

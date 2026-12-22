@@ -1,5 +1,8 @@
 use askama::Template;
-use axum::{http::StatusCode, response::{IntoResponse, Response}};
+use axum::{
+    http::StatusCode,
+    response::{IntoResponse, Response},
+};
 
 use crate::{
     db::Session,
@@ -226,8 +229,6 @@ pub struct AdminTpl<'a> {
     pub people: Vec<IndRef>,
 }
 
-
-
 #[derive(Template)]
 #[template(path = "audit.html")]
 pub struct AuditTpl {
@@ -235,4 +236,35 @@ pub struct AuditTpl {
     pub page: u32,
     pub pages: u32,
     pub total: u64,
+}
+
+#[derive(Template)]
+#[template(path = "error.html")]
+pub struct ErrorPage {
+    pub title: String,
+    pub message: String,
+    pub style_css: &'static str,
+    pub favicon_ico: &'static str,
+    pub robots: &'static str,
+}
+
+#[derive(Template)]
+#[template(path = "invite.html")]
+pub struct InviteSignupTpl {
+    pub token: String,
+    pub role_label: &'static str,
+    pub error: Option<String>,
+    pub username: String,
+    pub people: Vec<IndRef>,
+}
+
+#[derive(Template)]
+#[template(path = "settings.html")]
+pub struct SettingsTpl {
+    pub forced: bool,
+    pub error: Option<String>,
+    pub info: Option<String>,
+    pub base_person: Option<String>,
+    pub base_person_name: Option<String>,
+    pub people: Vec<IndRef>,
 }
