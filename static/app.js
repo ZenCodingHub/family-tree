@@ -69,10 +69,39 @@
 // Initialize bootstrap-select searchable dropdowns, if the library is present.
 (function () {
   "use strict";
+
+  // Move every selected option to the top of its select so the current picks
+  // lead the listbox when it opens (remaining items keep their server-side
+  // alphabetical order). Returns whether anything moved.
+  function moveSelectedToTop(sel) {
+    var picked = [];
+    var rest = [];
+    Array.from(sel.options).forEach(function (opt) {
+      if (opt.selected) picked.push(opt);
+      else rest.push(opt);
+    });
+    if (!picked.length || !rest.length) return false;
+    sel.innerHTML = "";
+    picked.concat(rest).forEach(function (opt) {
+      sel.add(opt);
+    });
+    return true;
+  }
+
+  // Sort each select right before (re)building its widget: bootstrap-select
+  // caches the option list at init and strips the "selectpicker" class from
+  // the original select, so sorting must happen per element here rather than
+  // in a separate pass. Sorting only ever runs at load; mid-selection
+  // re-sorting would shuffle items out from under the user's cursor.
   function init() {
-    if (window.jQuery && jQuery.fn.selectpicker) {
-      jQuery("select.selectpicker").selectpicker();
-    }
+    if (!window.jQuery || !jQuery.fn.selectpicker) return;
+    jQuery("select.selectpicker").each(function () {
+      var $el = jQuery(this);
+      if (moveSelectedToTop(this) && $el.data("selectpicker")) {
+        $el.selectpicker("destroy");
+      }
+      $el.selectpicker();
+    });
   }
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", init);

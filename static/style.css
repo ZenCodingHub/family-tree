@@ -418,8 +418,16 @@ main {
     filter 0.18s ease;
 }
 
+/* Dimming via a flat overlay color (instead of transparency) keeps each
+   segment a uniform tone: where dimmed lines overlap they stay the same
+   shade instead of stacking into darker blotches. */
 .connector-line.dimmed {
-  opacity: 0.18;
+  stroke: #ddd8cc !important;
+  opacity: 1;
+}
+
+[data-bs-theme="dark"] .connector-line.dimmed {
+  stroke: #3a3a38 !important;
 }
 
 /* Glow emphasis is done purely with color/stroke-weight/opacity: a drop-shadow
@@ -485,4 +493,21 @@ main {
 /* Keep unlinked cards at full height inside the scrollable grid. */
 #unlinked-drawer .ft-card {
   min-height: 3rem;
+}
+
+/* bootstrap-select: keep the button inside its column even when a selected
+   name is long — the label ellipsizes instead of overlapping the next field. */
+.bootstrap-select > .btn {
+  width: 100%;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bootstrap-select .filter-option-inner,
+.bootstrap-select .filter-option-inner-inner {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

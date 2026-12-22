@@ -266,6 +266,17 @@ document.addEventListener("DOMContentLoaded", async () => {
         .classed("glow-spouse", glowClass === "glow-spouse")
         .classed("dimmed", !glowClass);
     });
+
+    // Re-append glowing segments last so they paint above the dimmed ones:
+    // SVG has no z-index, and dimmed lines are opaque (so overlaps stay
+    // uniform) — without raising, a dimmed line crossing a glowing trunk
+    // would visibly chop it.
+    lines.each(function () {
+      const el = d3.select(this);
+      if (el.classed("glow-parent") || el.classed("glow-child") || el.classed("glow-spouse")) {
+        this.parentNode.appendChild(this);
+      }
+    });
   }
 
   function setStarter(id, fit = true) {
@@ -587,34 +598,91 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
 
     rowBuckets.forEach((groups) => {
-      groups.sort(
+      // Merge groups that describe the same family into ONE unit, so a child
+      // is drawn once instead of stacking parallel elbows from each FAM
+      // record that lists it. Two duplication patterns get merged:
+      //  * identical parent AND child sets — the couple owns several FAM
+      //    records (imported GEDs / older save bugs);
+      //  * overlapping child sets — e.g. one kid listed both in a solo-parent
+      //    family and in the couple's family; the units fold together and the
+      //    combined bus hangs every shared child off the full parent set.
+      const childKey = (ids) => ids.slice().sort().join("|");
+      const units = [];
+      groups.forEach((g) => {
+        let u = units.find(
+          (x) =>
+            childKey(x.parentIds) === childKey(g.parentIds) &&
+            childKey(x.children) === childKey(g.childIds),
+        );
+        if (!u) {
+          const gSet = new Set(g.childIds);
+          const overlapLen = (x) => x.children.filter((c) => gSet.has(c)).length;
+          // Fold into any existing unit whose children are (nearly) all in
+          // this group, preferring the largest such unit.
+          u = units
+            .filter(
+              (x) =>
+                overlapLen(x) >= Math.min(x.children.length, g.childIds.length),
+            )
+            .sort((a, b) => b.children.length - a.children.length)[0];
+        }
+        if (u) {
+          u.famKeys.push(g.famKey);
+          g.parentIds.forEach((pid) => {
+            if (!u.parentIds.includes(pid)) u.parentIds.push(pid);
+          });
+          g.pPositions.forEach((p) => {
+            if (!u.pPositions.includes(p)) u.pPositions.push(p);
+          });
+          g.childIds.forEach((cid, i) => {
+            if (!u.children.includes(cid)) {
+              u.children.push(cid);
+              u.cPositions.push(g.cPositions[i]);
+            }
+          });
+          return;
+        }
+        units.push({
+          famKeys: [g.famKey],
+          parentIds: [...g.parentIds],
+          pPositions: [...g.pPositions],
+          // Keep child ids alongside positions so connector metadata (and
+          // the hover glow) can reference each child after merging.
+          children: [...g.childIds],
+          cPositions: [...g.cPositions],
+        });
+      });
+
+      const unitsList = units;
+      unitsList.sort(
         (a, b) =>
           Math.min(...a.pPositions.map((p) => p.x)) -
           Math.min(...b.pPositions.map((p) => p.x)),
       );
-      const count = groups.length;
-      groups.forEach((g, idx) => {
-        const pBottomY = Math.max(...g.pPositions.map((p) => p.y + CARD_H));
-        const cTopY = Math.min(...g.cPositions.map((c) => c.y));
+      const count = unitsList.length;
+      unitsList.forEach((u, idx) => {
+        const pBottomY = Math.max(...u.pPositions.map((p) => p.y + CARD_H));
+        const cTopY = Math.min(...u.cPositions.map((c) => c.y));
         const pCenterX =
-          g.pPositions.length >= 2
-            ? (Math.min(...g.pPositions.map((p) => p.x)) +
-              Math.max(...g.pPositions.map((p) => p.x + CARD_W))) /
+          u.pPositions.length >= 2
+            ? (Math.min(...u.pPositions.map((p) => p.x)) +
+              Math.max(...u.pPositions.map((p) => p.x + CARD_W))) /
             2
-            : g.pPositions[0].x + CARD_W / 2;
+            : u.pPositions[0].x + CARD_W / 2;
         const pStartY =
-          g.pPositions.length >= 2
-            ? g.pPositions[0].y + CARD_H / 2 + 2.5
+          u.pPositions.length >= 2
+            ? u.pPositions[0].y + CARD_H / 2 + 2.5
             : pBottomY;
 
         const gapSpan = Math.max(24, cTopY - pBottomY);
         const busY = pBottomY + ((idx + 1) / (count + 1)) * gapSpan;
 
-        // Shared trunk from the parent pair down to this family's bus level.
+        // Shared trunk from the parents down to this unit's bus level.
         const trunkMeta = {
           kind: "parent-bus",
-          parents: g.parentIds,
-          children: g.childIds,
+          parents: u.parentIds,
+          children: u.children,
+          families: u.famKeys,
         };
         drawLine(pCenterX, pStartY, pCenterX, busY, 2, LINE_COLOR, trunkMeta);
 
@@ -627,25 +695,23 @@ document.addEventListener("DOMContentLoaded", async () => {
         // horizontal leg. That keeps horizontals strictly above the drop
         // columns of nearer siblings, so connectors never cross; collinear
         // stub overlaps along the trunk read as one continuous bus instead.
-        const sortedIdx = g.cPositions
+        const sortedIdx = u.cPositions
           .map((c, i) => ({ c, i, dx: Math.abs(c.x + CARD_W / 2 - pCenterX) }))
           .sort((a, b) => b.dx - a.dx);
         sortedIdx.forEach(({ c, i }, rank) => {
           const cx = c.x + CARD_W / 2;
           const childMeta = {
             kind: "parent-bus",
-            parents: g.parentIds,
-            children: [g.childIds[i]],
+            parents: u.parentIds,
+            children: [u.children[i]],
+            families: u.famKeys,
           };
           if (Math.abs(cx - pCenterX) < 2) {
             // Child sits directly under the trunk: plain vertical drop.
             drawLine(cx, busY, cx, c.y, 2, LINE_COLOR, childMeta);
           } else {
             // Deeper ranks (nearer children) bend lower, clamped above the card.
-            const bendY = Math.min(
-              busY + 12 + rank * 9,
-              c.y - 10,
-            );
+            const bendY = Math.min(busY + 12 + rank * 9, c.y - 10);
             drawPath(
               `M ${pCenterX} ${busY} L ${pCenterX} ${bendY} L ${cx} ${bendY} L ${cx} ${c.y}`,
               2,

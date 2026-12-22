@@ -654,54 +654,119 @@ fn apply_relations(tree: &mut Tree, nid: &str, form: &PersonForm) -> Result<(), 
             return Err(format!("unknown mother: {p}"));
         }
     }
-    if let Some(ind) = tree.individuals.get_mut(nid) {
-        let famc = norm_xref(&form.famc);
-        let target = match famc.as_str() {
-            "" => ind.famc.clone(),
-            "new" => None, // created below
-            other => {
-                if !tree.families.contains_key(other) {
-                    return Err("unknown or invalid person in relationships".into());
-                }
-                Some(other.to_string())
+    // Resolve which parents-families should link `nid` after this save:
+    //  * picking a father/mother merges into an existing family with the same
+    //    parent pair instead of stacking another one (re-saving an unchanged
+    //    form must stay a no-op, and an already-linked pair is preserved);
+    //  * an empty select list without famc leaves the existing links alone, so
+    //    a plain info edit can never silently re-parent someone.
+    let old_parent_fams: Vec<String> = tree
+        .child_of
+        .get(nid)
+        .map(|v| v.clone())
+        .unwrap_or_default();
+
+    enum ParentLink {
+        /// Leave every existing parents-family untouched.
+        Keep,
+        /// Link via a family with exactly this parent pair, creating one if
+        /// none of the existing links match.
+        Pair(Option<String>, Option<String>),
+        /// Link exactly this existing family (chosen by id from the form).
+        Exact(String),
+    }
+
+    let famc = norm_xref(&form.famc);
+    let link = match famc.as_str() {
+        "new" => ParentLink::Pair(father, mother),
+        "" => {
+            if father.is_some() || mother.is_some() {
+                ParentLink::Pair(father, mother)
+            } else {
+                ParentLink::Keep
             }
+        }
+        other => {
+            if !tree.families.contains_key(other) {
+                return Err("unknown or invalid person in relationships".into());
+            }
+            ParentLink::Exact(other.to_string())
+        }
+    };
+
+    // Which families survive this save, given the requested link.
+    let mut keep: Vec<String> = Vec::new();
+    match &link {
+        ParentLink::Keep => keep.extend(old_parent_fams.iter().cloned()),
+        ParentLink::Exact(fam_id) => keep.push(fam_id.clone()),
+        ParentLink::Pair(h, w) => {
+            let reuse = old_parent_fams.iter().find(|fid| {
+                tree.fam(fid)
+                    .is_some_and(|f| &f.husband == h && &f.wife == w)
+            });
+            match reuse {
+                Some(fid) => keep.push(fid.clone()),
+                None => {
+                    let fam_id = next_free(tree, 'F');
+                    tree.families.insert(
+                        fam_id.clone(),
+                        FamilyRec {
+                            id: fam_id.clone(),
+                            husband: h.clone(),
+                            wife: w.clone(),
+                            marriage_date: None,
+                            marriage_place: None,
+                            children: Vec::new(),
+                        },
+                    );
+                    keep.push(fam_id);
+                }
+            }
+        }
+    }
+
+    // Detach from every family we are not keeping. A removed link leaves the
+    // family intact (siblings/other parents still belong to it); the family is
+    // deleted only when no spouses and no children remain in it.
+    for fam_id in &old_parent_fams {
+        if keep.contains(fam_id) {
+            continue;
+        }
+        if let Some(f) = tree.families.get_mut(fam_id) {
+            f.children.retain(|c| c != nid);
+            if f.husband.is_none() && f.wife.is_none() && f.children.is_empty() {
+                for p in tree.individuals.values_mut() {
+                    p.fams.retain(|x| x != fam_id);
+                }
+                tree.families.remove(fam_id);
+            }
+        }
+    }
+
+    // Ensure the child link and spouse-side FAMS links exist on kept families.
+    for fam_id in &keep {
+        let parents: Vec<String> = match tree.fam(fam_id) {
+            Some(f) => f.husband.iter().chain(f.wife.iter()).cloned().collect(),
+            None => Vec::new(),
         };
-        // remove from previous family's child list
-        if let Some(old) = ind.famc.take() {
-            if let Some(f) = tree.families.get_mut(&old) {
-                f.children.retain(|c| c != nid);
+        if let Some(f) = tree.families.get_mut(fam_id) {
+            if !f.children.iter().any(|c| c == nid) {
+                f.children.push(nid.to_string());
             }
         }
-        if let Some(fam_id) = target {
-            ind.famc = Some(fam_id.clone());
-            if let Some(f) = tree.families.get_mut(&fam_id) {
-                if !f.children.iter().any(|c| c == nid) {
-                    f.children.push(nid.to_string());
+        for parent in parents {
+            if let Some(p) = tree.individuals.get_mut(&parent) {
+                if !p.fams.iter().any(|f| f == fam_id) {
+                    p.fams.push(fam_id.clone());
                 }
             }
         }
-        if famc == "new" || father.is_some() || mother.is_some() {
-            let fam_id = next_free(tree, 'F');
-            let fam = FamilyRec {
-                id: fam_id.clone(),
-                husband: father.clone(),
-                wife: mother.clone(),
-                marriage_date: None,
-                marriage_place: None,
-                children: vec![nid.to_string()],
-            };
-            for parent in fam.husband.iter().chain(fam.wife.iter()) {
-                if let Some(p) = tree.individuals.get_mut(parent) {
-                    if !p.fams.iter().any(|f| f == &fam_id) {
-                        p.fams.push(fam_id.clone());
-                    }
-                }
-            }
-            if let Some(ind2) = tree.individuals.get_mut(nid) {
-                ind2.famc = Some(fam_id.clone());
-            }
-            tree.families.insert(fam_id, fam);
-        }
+    }
+
+    // The read model tracks a single primary FAMC per person; point it at one
+    // of the linked families. Full membership lives in `tree.child_of`.
+    if let Some(ind) = tree.individuals.get_mut(nid) {
+        ind.famc = keep.first().cloned();
     }
 
     // --- spouse family ---
@@ -710,29 +775,51 @@ fn apply_relations(tree: &mut Tree, nid: &str, form: &PersonForm) -> Result<(), 
         if !tree.individuals.contains_key(&sp) {
             return Err("unknown or invalid person in relationships".into());
         }
-        let fam_id = next_free(tree, 'F');
         let female = tree.ind(nid).map(|p| p.sex) == Some(Some('F'));
         let (husb, wif) = if female {
             (Some(sp.clone()), Some(nid.to_string()))
         } else {
             (Some(nid.to_string()), Some(sp.clone()))
         };
-        let fam = FamilyRec {
-            id: fam_id.clone(),
-            husband: husb,
-            wife: wif,
-            marriage_date: None,
-            marriage_place: None,
-            children: Vec::new(),
-        };
-        for pid in fam.husband.iter().chain(fam.wife.iter()) {
-            if let Some(p) = tree.individuals.get_mut(pid) {
-                if !p.fams.iter().any(|f| f == &fam_id) {
-                    p.fams.push(fam_id.clone());
+        // Reuse an existing marriage family with the same pair instead of
+        // stacking another one on every save.
+        let existing = tree
+            .parent_families(nid)
+            .iter()
+            .find(|f| {
+                f.husband.as_deref() == husb.as_deref() && f.wife.as_deref() == wif.as_deref()
+            })
+            .map(|f| f.id.clone());
+        match existing {
+            Some(fam_id) => {
+                for pid in [&husb, &wif].into_iter().flatten() {
+                    if let Some(p) = tree.individuals.get_mut(pid) {
+                        if !p.fams.iter().any(|f| f == &fam_id) {
+                            p.fams.push(fam_id.clone());
+                        }
+                    }
                 }
             }
+            None => {
+                let fam_id = next_free(tree, 'F');
+                let fam = FamilyRec {
+                    id: fam_id.clone(),
+                    husband: husb.clone(),
+                    wife: wif.clone(),
+                    marriage_date: None,
+                    marriage_place: None,
+                    children: Vec::new(),
+                };
+                for pid in fam.husband.iter().chain(fam.wife.iter()) {
+                    if let Some(p) = tree.individuals.get_mut(pid) {
+                        if !p.fams.iter().any(|f| f == &fam_id) {
+                            p.fams.push(fam_id.clone());
+                        }
+                    }
+                }
+                tree.families.insert(fam_id, fam);
+            }
         }
-        tree.families.insert(fam_id, fam);
     }
 
     // --- children: one family per selected child, with this person as parent ---
@@ -744,22 +831,49 @@ fn apply_relations(tree: &mut Tree, nid: &str, form: &PersonForm) -> Result<(), 
         if cid == nid || !tree.individuals.contains_key(&cid) {
             return Err("unknown or invalid person in relationships".into());
         }
-        let fam_id = next_free(tree, 'F');
         // Gender-aware parent placement.
         let (husb, wif) = if tree.ind(nid).map(|p| p.sex) == Some(Some('F')) {
             (None, Some(nid.to_string()))
         } else {
             (Some(nid.to_string()), None)
         };
-        let fam = FamilyRec {
-            id: fam_id.clone(),
-            husband: husb,
-            wife: wif,
-            marriage_date: None,
-            marriage_place: None,
-            children: vec![cid.clone()],
+        // Reuse an existing family with exactly these parents if this child is
+        // already in it; otherwise attach to a single-parent family of this
+        // person, creating one on first use. Never stack duplicates.
+        let target = tree
+            .child_of
+            .get(&cid)
+            .and_then(|fids| {
+                fids.iter().find(|fid| {
+                    tree.fam(fid).is_some_and(|f| {
+                        f.husband.as_deref() == husb.as_deref()
+                            && f.wife.as_deref() == wif.as_deref()
+                    })
+                })
+            })
+            .cloned();
+        let fam_id = match target {
+            Some(id) => id,
+            None => {
+                let fam_id = next_free(tree, 'F');
+                let fam = FamilyRec {
+                    id: fam_id.clone(),
+                    husband: husb.clone(),
+                    wife: wif.clone(),
+                    marriage_date: None,
+                    marriage_place: None,
+                    children: Vec::new(),
+                };
+                tree.families.insert(fam_id.clone(), fam);
+                fam_id
+            }
         };
-        for pid in fam.husband.iter().chain(fam.wife.iter()) {
+        if let Some(f) = tree.families.get_mut(&fam_id) {
+            if !f.children.iter().any(|c| c == &cid) {
+                f.children.push(cid.clone());
+            }
+        }
+        for pid in [&husb, &wif].into_iter().flatten() {
             if let Some(p) = tree.individuals.get_mut(pid) {
                 if !p.fams.iter().any(|f| f == &fam_id) {
                     p.fams.push(fam_id.clone());
@@ -767,9 +881,10 @@ fn apply_relations(tree: &mut Tree, nid: &str, form: &PersonForm) -> Result<(), 
             }
         }
         if let Some(c) = tree.individuals.get_mut(&cid) {
-            c.famc = Some(fam_id.clone());
+            if c.famc.is_none() {
+                c.famc = Some(fam_id.clone());
+            }
         }
-        tree.families.insert(fam_id, fam);
     }
     Ok(())
 }
@@ -845,16 +960,33 @@ async fn edit_person_page(
     ))
 }
 
-/// Current relation ids for pre-selecting the edit-form dropdowns.
+/// Current relation ids for pre-selecting the edit-form dropdowns. A person may
+/// be linked to several parents-families (one per FAMC); aggregate every
+/// father/mother across them so re-opening the form shows what is actually
+/// stored — and what gets merged back on save.
 fn current_relation_ids(tree: &Tree, id: &str) -> (String, String, String) {
     let fams = tree.child_families(id);
-    let (father, mother) = match fams.first() {
-        Some(f) => (
-            f.husband.clone().unwrap_or_default(),
-            f.wife.clone().unwrap_or_default(),
-        ),
-        None => (String::new(), String::new()),
-    };
+
+    // Prefer a family that already has both parents; fall back to spreading
+    // across all links when each family only carries one of the two.
+    let mut father = String::new();
+    let mut mother = String::new();
+    if let Some(f) = fams
+        .iter()
+        .find(|f| f.husband.is_some() && f.wife.is_some())
+    {
+        father = f.husband.clone().unwrap_or_default();
+        mother = f.wife.clone().unwrap_or_default();
+    } else {
+        for f in &fams {
+            if father.is_empty() {
+                father = f.husband.clone().unwrap_or_default();
+            }
+            if mother.is_empty() {
+                mother = f.wife.clone().unwrap_or_default();
+            }
+        }
+    }
     let spouse = tree
         .parent_families(id)
         .iter()
@@ -882,13 +1014,15 @@ fn current_spouse_name(tree: &Tree, id: &str) -> Option<String> {
 }
 
 fn current_parent_name(tree: &Tree, id: &str, father: bool) -> Option<String> {
-    let fams = tree.child_families(id);
-    let fam = fams.first()?;
-    let pid = if father {
-        fam.husband.as_deref()?
-    } else {
-        fam.wife.as_deref()?
-    };
+    // Scan every parents-family so the "Current" hint matches what the form
+    // pre-selects even when several FAMC links exist.
+    let pid = tree.child_families(id).iter().find_map(|f| {
+        if father {
+            f.husband.as_deref()
+        } else {
+            f.wife.as_deref()
+        }
+    })?;
     tree.ind(pid).map(|p| p.name())
 }
 
@@ -2696,6 +2830,99 @@ mod tests {
             marriage_place: None,
             children: children.iter().map(|id| (*id).into()).collect(),
         }
+    }
+
+    fn form(parent_father: &str, parent_mother: &str) -> PersonForm {
+        PersonForm {
+            given: String::new(),
+            surname: String::new(),
+            sex: String::new(),
+            birt_year: String::new(),
+            birt_note: String::new(),
+            death_year: String::new(),
+            death_note: String::new(),
+            note: String::new(),
+            famc: String::new(),
+            parent_father: parent_father.into(),
+            parent_mother: parent_mother.into(),
+            spouse: String::new(),
+            add_child: Vec::new(),
+        }
+    }
+
+    /// Editing someone without touching the parent selects must never change
+    /// their parents-family links.
+    #[test]
+    fn apply_relations_empty_select_keeps_existing_parents() {
+        let mut tree = Tree::default();
+        for id in ["C", "F", "M"] {
+            tree.individuals.insert(id.into(), person(id));
+        }
+        tree.families.insert(
+            "F1".into(),
+            family("F1", "F", "M", &["C"]),
+        );
+        gedcom::reindex(&mut tree);
+
+        apply_relations(&mut tree, "C", &form("", "")).unwrap();
+        assert_eq!(tree.child_of.get("C").map(|v| v.len()), Some(1));
+        assert_eq!(tree.families.len(), 1, "no duplicate family created");
+        assert_eq!(tree.fam("F1").unwrap().children, vec!["C".to_string()]);
+    }
+
+    /// Re-saving the unchanged father/mother pair merges into the existing
+    /// family instead of stacking another one on top of it.
+    #[test]
+    fn apply_relations_same_pair_merges_not_duplicates() {
+        let mut tree = Tree::default();
+        for id in ["C", "F", "M"] {
+            tree.individuals.insert(id.into(), person(id));
+        }
+        tree.families.insert("F1".into(), family("F1", "F", "M", &["C"]));
+        gedcom::reindex(&mut tree);
+
+        // Simulate a second stray link onto a half-built family (the bug the
+        // old code could leave behind): unlink nothing first, just save again.
+        apply_relations(&mut tree, "C", &form("F", "M")).unwrap();
+        assert_eq!(tree.families.len(), 1);
+        assert_eq!(tree.child_of.get("C").map(|v| v.clone()), Some(vec!["F1".to_string()]));
+        assert_eq!(tree.fam("F1").unwrap().children, vec!["C".to_string()]);
+    }
+
+    /// Choosing a different mother drops the stale link and keeps siblings'
+    /// original family intact.
+    #[test]
+    fn apply_relations_changed_parent_relinks() {
+        let mut tree = Tree::default();
+        for id in ["C", "S", "F", "M", "M2"] {
+            tree.individuals.insert(id.into(), person(id));
+        }
+        tree.families.insert(
+            "F1".into(),
+            FamilyRec {
+                id: "F1".into(),
+                husband: Some("F".into()),
+                wife: Some("M".into()),
+                marriage_date: None,
+                marriage_place: None,
+                children: vec!["C".into(), "S".into()],
+            },
+        );
+        gedcom::reindex(&mut tree);
+
+        // C now has father F + mother M2 alongside sibling S.
+        apply_relations(&mut tree, "C", &form("F", "M2")).unwrap();
+        // Old family lost C but kept sibling S and its parents.
+        let f1 = tree.fam("F1").unwrap();
+        assert_eq!(f1.children, vec!["S".to_string()]);
+        // A new family carries C under F + M2.
+        let others: Vec<&FamilyRec> = tree.families.values().filter(|f| f.id != "F1").collect();
+        assert_eq!(others.len(), 1);
+        let nf = others[0];
+        assert_eq!(nf.husband.as_deref(), Some("F"));
+        assert_eq!(nf.wife.as_deref(), Some("M2"));
+        assert!(nf.children.contains(&"C".to_string()));
+        assert_eq!(tree.parents_of.get("C").map(|v| v.len()), Some(2));
     }
 
     #[test]

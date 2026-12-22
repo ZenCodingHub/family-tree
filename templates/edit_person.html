@@ -54,7 +54,7 @@
     <div class="col-md-4">
       <label class="form-label" for="parent_father">Father</label>
       <select class="selectpicker" id="parent_father" name="parent_father" data-live-search="true" data-width="100%"
-        title="— none —">
+        title="— none —" data-selected-text-format="count-true">
         {% for p in people %}<option value="{{ p.id }}"
           data-tokens="{{ p.name }}{% if !p.detail.is_empty() %} {{ p.detail }}{% endif %}" {% if parent_father_id==p.id
           %}selected{% endif %}>{{ p.name }}{% if !p.detail.is_empty() %} (b. {{ p.detail }}){% endif %}</option>{%
@@ -66,7 +66,7 @@
     <div class="col-md-4">
       <label class="form-label" for="parent_mother">Mother</label>
       <select class="selectpicker" id="parent_mother" name="parent_mother" data-live-search="true" data-width="100%"
-        title="— none —">
+        title="— none —" data-selected-text-format="count-true">
         {% for p in people %}<option value="{{ p.id }}"
           data-tokens="{{ p.name }}{% if !p.detail.is_empty() %} {{ p.detail }}{% endif %}" {% if parent_mother_id==p.id
           %}selected{% endif %}>{{ p.name }}{% if !p.detail.is_empty() %} (b. {{ p.detail }}){% endif %}</option>{%
@@ -77,7 +77,8 @@
     </div>
     <div class="col-md-4">
       <label class="form-label" for="spouse">Spouse</label>
-      <select class="selectpicker" id="spouse" name="spouse" data-live-search="true" data-width="100%" title="— none —">
+      <select class="selectpicker" id="spouse" name="spouse" data-live-search="true" data-width="100%" title="— none —"
+        data-selected-text-format="count-true">
         {% for p in people %}<option value="{{ p.id }}"
           data-tokens="{{ p.name }}{% if !p.detail.is_empty() %} {{ p.detail }}{% endif %}" {% if spouse_id==p.id
           %}selected{% endif %}>{{ p.name }}{% if !p.detail.is_empty() %} (b. {{ p.detail }}){% endif %}</option>{%
@@ -90,7 +91,8 @@
     <div class="col-md-4">
       <label class="form-label" for="add_child">Child</label>
       <select class="selectpicker" id="add_child" data-live-search="true" data-width="100%"
-        multiple data-join-to="add_child" title="— none —">
+        multiple data-join-to="add_child" title="— none —" data-selected-text-format="count-true"
+        data-max-options-message="{n} children selected">
         {% for p in people %}<option value="{{ p.id }}"
           data-tokens="{{ p.name }}{% if !p.detail.is_empty() %} {{ p.detail }}{% endif %}" {% if self.is_child(&p.id) %}selected{% endif %}>{{ p.name }}{% if !p.detail.is_empty() %} (b. {{ p.detail }}){% endif %}</option>{%
         endfor %}
