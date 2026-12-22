@@ -6,6 +6,7 @@ mod templates;
 use rand::seq::IteratorRandom;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use tokio::signal;
 
 use askama::Template;
 use axum::{
@@ -2710,6 +2711,34 @@ async fn robots_txt() -> Response {
         .into_response()
 }
 
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        signal::ctrl_c()
+            .await
+            .expect("failed to install Ctrl+C handler");
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        use tokio::signal;
+
+        signal::unix::signal(signal::unix::SignalKind::terminate())
+            .expect("failed to install SIGTERM handler")
+            .recv()
+            .await;
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+
+    println!("Shutdown signal received, starting graceful shutdown");
+}
+
 // ---------------------------------------------------------------- main
 
 #[tokio::main]
@@ -2817,7 +2846,7 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!("version {APP_VERSION}, listening on http://{host}:{port}");
     axum::serve(listener, app)
         .with_graceful_shutdown(async {
-            tokio::signal::ctrl_c().await.ok();
+            shutdown_signal().await;
         })
         .await?;
     Ok(())
