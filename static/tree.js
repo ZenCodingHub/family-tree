@@ -617,14 +617,19 @@ document.addEventListener("DOMContentLoaded", async () => {
         if (!u) {
           const gSet = new Set(g.childIds);
           const overlapLen = (x) => x.children.filter((c) => gSet.has(c)).length;
-          // Fold into any existing unit whose children are (nearly) all in
-          // this group, preferring the largest such unit.
+          // A unit absorbs this group when it already owns all of this
+          // group's children (e.g. a solo-parent FAM folding into the
+          // couple's full FAM, or vice versa depending on arrival order).
+          // Prefer the smallest such unit, then the largest overlap, so
+          // minimal duplicate families collapse instead of stacking a
+          // parallel bus per record.
           u = units
-            .filter(
-              (x) =>
-                overlapLen(x) >= Math.min(x.children.length, g.childIds.length),
-            )
-            .sort((a, b) => b.children.length - a.children.length)[0];
+            .filter((x) => overlapLen(x) === g.childIds.length)
+            .sort(
+              (a, b) =>
+                a.children.length - b.children.length ||
+                overlapLen(b) - overlapLen(a),
+            )[0];
         }
         if (u) {
           u.famKeys.push(g.famKey);
