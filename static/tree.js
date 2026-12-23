@@ -202,6 +202,16 @@ document.addEventListener("DOMContentLoaded", async () => {
   svg.call(zoom);
 
   const defs = svg.append("defs");
+  // Clip shape matching the person card's rounded rect, so decorations that
+  // sit flush against the card edge (e.g. the sex-coloured accent strip)
+  // never poke out past the rounded corners.
+  defs
+    .append("clipPath")
+    .attr("id", "card-clip")
+    .append("rect")
+    .attr("width", CARD_W)
+    .attr("height", CARD_H)
+    .attr("rx", 10);
   defs
     .append("filter")
     .attr("id", "card-shadow")
@@ -767,8 +777,8 @@ document.addEventListener("DOMContentLoaded", async () => {
       .attr("y", 0)
       .attr("width", 6)
       .attr("height", CARD_H)
-      .attr("rx", 3)
-      .attr("fill", (d) => getAccentColor(d));
+      .attr("fill", (d) => getAccentColor(d))
+      .attr("clip-path", "url(#card-clip)");
 
     cards
       .append("circle")
