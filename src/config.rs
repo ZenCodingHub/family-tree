@@ -88,3 +88,9 @@ static CONFIG: OnceLock<Config> = OnceLock::new();
 pub fn get() -> &'static Config {
     CONFIG.get_or_init(Config::from_env)
 }
+
+/// Build version embedded at Docker build time (ARG APP_VERSION=${{ github.sha }}).
+pub const APP_VERSION: &str = match option_env!("APP_VERSION") {
+    Some(v) => v,
+    None => "development",
+};

@@ -434,12 +434,11 @@ impl Db {
 
     /// Look up a live (non-revoked) invite link's role.
     pub async fn invite_role(&self, token: &str) -> anyhow::Result<Option<Role>> {
-        let row: Option<(String,)> = sqlx::query_as(
-            "SELECT role FROM invite_links WHERE token = ? AND revoked = 0",
-        )
-        .bind(token)
-        .fetch_optional(&self.pool)
-        .await?;
+        let row: Option<(String,)> =
+            sqlx::query_as("SELECT role FROM invite_links WHERE token = ? AND revoked = 0")
+                .bind(token)
+                .fetch_optional(&self.pool)
+                .await?;
         Ok(row.and_then(|(r,)| Role::parse(&r)))
     }
 
@@ -455,13 +454,15 @@ impl Db {
     // ------------------------------------------------------------ audit log
 
     pub fn audit_enabled(&self) -> bool {
-        self.audit_enabled.load(std::sync::atomic::Ordering::Relaxed)
+        self.audit_enabled
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Test hook: override the env-driven audit flag on a shared instance.
     #[cfg(test)]
     pub fn set_audit_enabled(&self, v: bool) {
-        self.audit_enabled.store(v, std::sync::atomic::Ordering::Relaxed);
+        self.audit_enabled
+            .store(v, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Record an audit entry. `user_id`/`username` may be None for system actions.
@@ -625,10 +626,11 @@ mod tests {
     async fn usernames_are_case_insensitive() {
         let db = Db::connect(&tmp_db_path("ci")).await.unwrap();
         // Stored lowercase even when created with mixed case.
-        assert!(db
-            .create_user("MiXeDcAsE", "password1", Role::Viewer, false, None)
-            .await
-            .unwrap());
+        assert!(
+            db.create_user("MiXeDcAsE", "password1", Role::Viewer, false, None)
+                .await
+                .unwrap()
+        );
         let uname = sqlx::query_scalar::<_, String>("SELECT username FROM users WHERE id = 2")
             .fetch_one(&db.pool)
             .await
@@ -637,32 +639,44 @@ mod tests {
         // Login works with any casing of the same name...
         for spelling in ["mixedcase", "MIXEDCASE", "MiXeDcAsE"] {
             assert!(
-                db.authenticate(spelling, "password1").await.unwrap().is_some(),
+                db.authenticate(spelling, "password1")
+                    .await
+                    .unwrap()
+                    .is_some(),
                 "{spelling} should authenticate"
             );
         }
         // ...and duplicates differing only in case are rejected by UNIQUE.
-        assert!(!db
-            .create_user("MixedCase", "password2", Role::Viewer, false, None)
-            .await
-            .unwrap());
+        assert!(
+            !db.create_user("MixedCase", "password2", Role::Viewer, false, None)
+                .await
+                .unwrap()
+        );
         // The startup migration lowercases pre-existing rows: simulate a
         // legacy row and re-run connect on the same file. (Reuse the path
         // directly — tmp_db_path would delete it.)
         sqlx::query("INSERT INTO users (username, password_hash, role, must_change_password) VALUES ('LegacyUser', 'x', 'viewer', 0)")
             .execute(&db.pool).await.unwrap();
         drop(db);
-        let path = std::env::temp_dir().join(format!("ft-test-ci-{}.db", std::process::id()))
+        let path = std::env::temp_dir()
+            .join(format!("ft-test-ci-{}.db", std::process::id()))
             .to_str()
             .unwrap()
             .to_string();
         let db2 = Db::connect(&path).await.unwrap();
         let legacy = sqlx::query_scalar::<_, String>("SELECT username FROM users WHERE id = 3")
-            .fetch_one(&db2.pool).await.unwrap();
+            .fetch_one(&db2.pool)
+            .await
+            .unwrap();
         assert_eq!(legacy, "legacyuser");
         // Legacy row is findable by any casing (invalid hash => no session,
         // but lookup itself must succeed without error).
-        assert!(db2.authenticate("LEGACYUSER", "whatever").await.unwrap().is_none());
+        assert!(
+            db2.authenticate("LEGACYUSER", "whatever")
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -700,10 +714,19 @@ mod tests {
     #[tokio::test]
     async fn audit_record_page_and_purge() {
         let db = Db::connect(&tmp_db_path("audit")).await.unwrap();
-        db.audit(Some(1), Some("admin"), "user.create", Some("bob"), Some("editor"), "success")
+        db.audit(
+            Some(1),
+            Some("admin"),
+            "user.create",
+            Some("bob"),
+            Some("editor"),
+            "success",
+        )
+        .await
+        .unwrap();
+        db.audit(None, None, "system.test", None, None, "failure")
             .await
             .unwrap();
-        db.audit(None, None, "system.test", None, None, "failure").await.unwrap();
         let (entries, total) = db.audit_page(1, 50).await.unwrap();
         assert_eq!(total, 2);
         assert_eq!(entries.len(), 2);
