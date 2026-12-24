@@ -272,6 +272,8 @@ mod tests {
             death_place: None,
             famc: None,
             fams: Vec::new(),
+            attributes: Vec::new(),
+            obje: Vec::new(),
             note: None,
         }
     }

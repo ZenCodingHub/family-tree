@@ -5,7 +5,7 @@
 //! for fast lookups, and written back with `ged_io`'s `GedcomWriter` on edits
 //! (the file is small, so whole-file atomic writes are cheap and safe).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -33,6 +33,12 @@ pub struct Person {
     pub famc: Option<String>, // family where this person is a child
     pub fams: Vec<String>,    // families where this person is a spouse
     pub note: Option<String>,
+    /// Non-event facts (RESI, OCCU, ...) linked from this individual, kept so
+    /// edits through the app round-trip them untouched.
+    pub attributes: Vec<ged_io::types::individual::attribute::detail::AttributeDetail>,
+    /// OBJE records linked from this individual (by xref id), preserved
+    /// through edits the app does not expose.
+    pub obje: Vec<String>,
 }
 
 impl Person {
@@ -70,27 +76,39 @@ impl Person {
     }
 
     /// The date string with any four-digit year removed (for the note input).
+    /// Other digit runs (like the day in "1 Jan 1929") are kept so a full
+    /// date round-trips through the form unchanged.
     fn date_note(d: &Option<String>) -> String {
         let Some(s) = d.as_deref() else {
             return String::new();
         };
         let mut out = String::new();
         let mut digits = String::new();
+        // Append a pending run of digits to the output unless it was dropped
+        // as the year.
+        let flush = |digits: &mut String, out: &mut String| {
+            if !digits.is_empty() {
+                if !out.is_empty() && !out.ends_with(' ') {
+                    out.push(' ');
+                }
+                out.push_str(digits);
+                digits.clear();
+            }
+        };
         for ch in s.chars() {
             if ch.is_ascii_digit() {
                 digits.push(ch);
                 if digits.len() == 4 {
-                    // keep it out of the note; it goes to the year input
+                    // a four-digit run is the year; keep it out of the note
+                    // (it goes to the year input instead)
                     digits.clear();
                 }
             } else {
-                if !digits.is_empty() {
-                    out.push(' ');
-                    digits.clear();
-                }
+                flush(&mut digits, &mut out);
                 out.push(ch);
             }
         }
+        flush(&mut digits, &mut out);
         out.trim().to_string()
     }
 
@@ -244,6 +262,8 @@ pub fn build_tree(data: &GedcomData) -> Tree {
                 famc,
                 fams,
                 note: ind.notes.first().and_then(|n| n.value.clone()),
+                attributes: ind.attributes.clone(),
+                obje: ind.multimedia.iter().filter_map(|m| xref_id(&m.xref)).collect(),
             },
         );
     }
@@ -314,6 +334,93 @@ pub fn reindex(tree: &mut Tree) {
                 .push(fam.id.clone());
         }
     }
+}
+
+/// Collapse families that describe the same relationship. Two families are
+/// duplicates when they have the same husband and wife (both known or both
+/// unknown); their children are merged into the survivor, every link pointing
+/// at a removed family is rewritten to the survivor, and empty originals are
+/// deleted. This also repairs historical corruption where repeated saves
+/// stacked one family per save for the same couple.
+pub fn dedupe_families(tree: &mut Tree) {
+    // Canonical key for a family: its spouse pair, order-insensitive so
+    // HUSB/WIFE placement never matters. Families with only one spouse keep
+    // distinct identities (a single-parent family is not "the same" as
+    // another).
+    let mut groups: HashMap<(String, String), Vec<String>> = HashMap::new();
+    // Deterministic grouping over sorted ids.
+    let mut fam_ids: Vec<&String> = tree.families.keys().collect();
+    fam_ids.sort();
+    for fid in fam_ids {
+        let Some(f) = tree.families.get(fid) else {
+            continue;
+        };
+        if f.husband.is_none() && f.wife.is_none() {
+            continue; // no spouses: nothing to match on
+        }
+        let key = (f.husband.clone().unwrap_or_default(), f.wife.clone().unwrap_or_default());
+        groups.entry(key).or_default().push(fid.clone());
+    }
+
+    let mut survivor_of: HashMap<String, String> = HashMap::new();
+    let mut doomed: Vec<String> = Vec::new();
+    for members in groups.values() {
+        if members.len() < 2 {
+            continue;
+        }
+        // Keep the richest family (most children recorded); ties go to the
+        // lowest id so the survivor choice is stable.
+        let mut sorted = members.clone();
+        sorted.sort_by_key(|fid| {
+            let kids = tree.families.get(fid).map(|f| f.children.len()).unwrap_or(0);
+            (std::cmp::Reverse(kids), fid.clone())
+        });
+        let survivor = sorted[0].clone();
+        for fid in &sorted[1..] {
+            survivor_of.insert(fid.clone(), survivor.clone());
+            doomed.push(fid.clone());
+        }
+    }
+    if doomed.is_empty() {
+        return;
+    }
+
+    // Merge children into survivors and delete the duplicate records.
+    for fid in &doomed {
+        let Some(survivor) = survivor_of.get(fid).cloned() else {
+            continue;
+        };
+        let kids: Vec<String> = match tree.families.remove(fid) {
+            Some(f) => f.children,
+            None => Vec::new(),
+        };
+        if let Some(sf) = tree.families.get_mut(&survivor) {
+            for kid in kids {
+                if !sf.children.contains(&kid) {
+                    sf.children.push(kid);
+                }
+            }
+        }
+    }
+
+    // Rewrite person links: FAMC/FAMS entries and the indexed maps.
+    for p in tree.individuals.values_mut() {
+        if let Some(c) = &p.famc {
+            if let Some(s) = survivor_of.get(c) {
+                p.famc = Some(s.clone());
+            }
+        }
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut fams: Vec<String> = Vec::with_capacity(p.fams.len());
+        for f in std::mem::take(&mut p.fams) {
+            let target = survivor_of.get(&f).cloned().unwrap_or(f);
+            if seen.insert(target.clone()) {
+                fams.push(target);
+            }
+        }
+        p.fams = fams;
+    }
+    reindex(tree);
 }
 
 /// Remove an individual from the tree and clean up every reference to them:
@@ -455,6 +562,9 @@ fn to_gedcom_data(tree: &Tree, base: &GedcomData) -> GedcomData {
         ) {
             events.push(d);
         }
+        // Non-event facts (RESI & co.) are not editable through the forms;
+        // carry them through untouched.
+        let attributes = p.attributes.clone();
         let mut families = Vec::new();
         if let Some(f) = &p.famc {
             families.push(make_family_link(f, FamilyLinkType::Child));
@@ -478,6 +588,18 @@ fn to_gedcom_data(tree: &Tree, base: &GedcomData) -> GedcomData {
             }),
             families,
             events,
+            attributes,
+            multimedia: {
+                let mut refs: Vec<String> = p.obje.clone();
+                refs.sort();
+                refs.dedup();
+                refs.into_iter()
+                    .map(|o| ged_io::types::multimedia::Multimedia {
+                        xref: Some(format!("@{o}@")),
+                        ..Default::default()
+                    })
+                    .collect()
+            },
             notes: p
                 .note
                 .as_ref()
@@ -549,11 +671,32 @@ impl Store {
             }
             Err(e) => return Err(e.into()),
         };
-        let (data, tree) = if text.trim().is_empty() {
+        let (mut data, mut tree) = if text.trim().is_empty() {
             (GedcomData::default(), Tree::default())
         } else {
             parse(&text)?
         };
+        // Repair any duplicated families already stored in the file before they
+        // surface again through the UI; persist the collapse when it changed
+        // something so the very first page render is already correct.
+        let fams_before = tree.families.len();
+        dedupe_families(&mut tree);
+        if tree.families.len() != fams_before {
+            let repaired = serialize(&tree, &data)?;
+            tokio::fs::write(&path, &repaired).await?;
+            let mut g = Gedcom::new(repaired.chars())?;
+            data = g.parse_data()?;
+            tracing::info!(
+                "collapsed {} duplicate famil{} in {}",
+                fams_before - tree.families.len(),
+                if fams_before - tree.families.len() == 1 {
+                    "y"
+                } else {
+                    "ies"
+                },
+                path.display()
+            );
+        }
         Ok(Arc::new(Self {
             path,
             data: RwLock::new(data),
@@ -596,6 +739,9 @@ impl Store {
         if !f(&mut tree) {
             return Ok(false);
         }
+        // Never persist stacked duplicate families for the same couple: any
+        // that slipped through collapse into one before writing.
+        dedupe_families(&mut tree);
         reindex(&mut tree);
         let data_guard = self.data.read().await;
         let text = serialize(&tree, &data_guard)?;
@@ -630,6 +776,24 @@ impl Store {
 mod tests {
     use super::*;
 
+    fn person(id: &str) -> Person {
+        Person {
+            id: id.into(),
+            given: id.into(),
+            surname: String::new(),
+            sex: None,
+            birt_date: None,
+            birt_place: None,
+            death_date: None,
+            death_place: None,
+            famc: None,
+            fams: Vec::new(),
+            attributes: Vec::new(),
+            obje: Vec::new(),
+            note: None,
+        }
+    }
+
     const SAMPLE: &str = "0 HEAD\n1 CHAR UTF-8\n0 @I1@ INDI\n1 NAME John /Doe/\n2 GIVN John\n2 SURN Doe\n1 SEX M\n1 FAMC @F1@\n1 BIRT\n2 DATE 1900\n2 PLAC Paris\n0 @I2@ INDI\n1 NAME Jane /Roe/\n2 GIVN Jane\n2 SURN Roe\n1 SEX F\n1 FAMS @F1@\n0 @I3@ INDI\n1 NAME Baby /Doe/\n2 GIVN Baby\n2 SURN Doe\n1 FAMC @F1@\n0 @F1@ FAM\n1 HUSB @I1@\n1 WIFE @I2@\n1 CHIL @I3@\n1 MARR\n2 DATE 1925\n0 TRLR\n";
 
     #[test]
@@ -655,6 +819,153 @@ mod tests {
         assert_eq!(tree2.fam("F1").unwrap().children, vec!["I3".to_string()]);
         // non-individual/family records (header/TRLR) survive
         assert!(!data2.individuals.is_empty());
+    }
+
+    /// Fields the edit forms do not touch (RESI events, OBJE links) must
+    /// survive an edit/save roundtrip untouched.
+    #[test]
+    fn preserves_resi_and_obje_through_roundtrip() {
+        let text = "0 HEAD\n1 CHAR UTF-8\n\
+            0 @I1@ INDI\n1 NAME John /Doe/\n2 GIVN John\n2 SURN Doe\n1 SEX M\n\
+            1 BIRT\n2 DATE 1900\n2 PLAC Paris\n\
+            1 RESI\n2 DATE 1975\n2 PLAC Yellapur\n\
+            1 OBJE @O1@\n\
+            0 @O1@ OBJE\n1 FILE\n2 FORM jpg\n3 TYPE image\n\
+            0 TRLR\n";
+        let (data, tree) = parse(text).unwrap();
+        let p = tree.ind("I1").unwrap();
+        assert_eq!(p.attributes.len(), 1);
+        assert_eq!(p.attributes[0].date.as_ref().and_then(|d| d.value.as_deref()), Some("1975"));
+        assert_eq!(
+            p.attributes[0].place.as_ref().and_then(|pl| pl.value.as_deref()),
+            Some("Yellapur")
+        );
+        assert_eq!(p.obje, vec!["O1".to_string()]);
+
+        let out = serialize(&tree, &data).unwrap();
+        let (_, tree2) = parse(&out).unwrap();
+        let p2 = tree2.ind("I1").unwrap();
+        assert_eq!(p2.attributes.len(), 1);
+        assert_eq!(p2.attributes[0].date.as_ref().and_then(|d| d.value.as_deref()), Some("1975"));
+        assert!(out.contains("1 OBJE @O1@") && out.contains("0 @O1@ OBJE"));
+    }
+
+    /// A note that already carries its own four-digit year is kept verbatim so
+    /// full dates like "1 Jan 1929" survive form round-trips without being
+    /// split into a place-less "Jan 1929".
+    #[test]
+    fn keeps_full_dates_intact() {
+        let ( _, tree) = parse(
+            "0 HEAD\n1 CHAR UTF-8\n0 @I1@ INDI\n1 NAME K /S/\n1 BIRT\n2 DATE 1 Jan 1929\n0 TRLR\n",
+        )
+        .unwrap();
+        let p = tree.ind("I1").unwrap();
+        assert_eq!(p.birt_year_input(), "1929");
+        assert_eq!(p.birt_note_input(), "1 Jan");
+    }
+
+    #[test]
+    fn dedupe_collapses_same_couple_families() {
+        let mut tree = Tree::default();
+        for id in ["H", "W", "C1", "C2"] {
+            tree.individuals.insert(id.into(), person(id));
+        }
+        // F1 is the corrupted stack: three families for the same couple.
+        tree.families.insert(
+            "F1".into(),
+            FamilyRec {
+                id: "F1".into(),
+                husband: Some("H".into()),
+                wife: Some("W".into()),
+                marriage_date: None,
+                marriage_place: None,
+                children: vec!["C1".into()],
+            },
+        );
+        tree.families.insert(
+            "F2".into(),
+            FamilyRec {
+                id: "F2".into(),
+                husband: Some("H".into()),
+                wife: Some("W".into()),
+                marriage_date: None,
+                marriage_place: None,
+                children: vec![],
+            },
+        );
+        tree.families.insert(
+            "F3".into(),
+            FamilyRec {
+                id: "F3".into(),
+                husband: Some("H".into()),
+                wife: Some("W".into()),
+                marriage_date: None,
+                marriage_place: None,
+                children: vec!["C2".into()],
+            },
+        );
+        // Seed the spouse-side links as they would come from a parsed file.
+        for pid in ["H", "W"] {
+            let p = tree.individuals.get_mut(pid).unwrap();
+            p.fams = vec!["F1".into(), "F2".into(), "F3".into()];
+        }
+        reindex(&mut tree);
+
+        dedupe_families(&mut tree);
+        assert_eq!(tree.families.len(), 1);
+        let f = tree.fam("F1").unwrap();
+        assert_eq!(f.children, vec!["C1".to_string(), "C2".to_string()]);
+        // Links and indexes were rewritten to the survivor.
+        assert_eq!(tree.child_of.get("C2").map(|v| v.as_slice()), Some(vec!["F1".to_string()].as_slice()));
+        for p in tree.individuals.values() {
+            if p.id == "H" || p.id == "W" {
+                assert_eq!(p.fams, vec!["F1".to_string()]);
+            }
+        }
+    }
+
+    #[test]
+    fn dedupe_merges_same_parent_families_but_keeps_couples_distinct() {
+        let mut tree = Tree::default();
+        for id in ["H", "W", "C1"] {
+            tree.individuals.insert(id.into(), person(id));
+        }
+        // Two single-parent families with the same parent collapse (same key).
+        for fid in ["F1", "F2"] {
+            tree.families.insert(
+                fid.into(),
+                FamilyRec {
+                    id: fid.into(),
+                    husband: Some("H".into()),
+                    wife: None,
+                    marriage_date: None,
+                    marriage_place: None,
+                    children: vec!["C1".to_string()],
+                },
+            );
+        }
+        // A couple family with the same husband stays separate from them.
+        tree.families.insert(
+            "F3".into(),
+            FamilyRec {
+                id: "F3".into(),
+                husband: Some("H".into()),
+                wife: Some("W".into()),
+                marriage_date: None,
+                marriage_place: None,
+                children: Vec::new(),
+            },
+        );
+        reindex(&mut tree);
+
+        dedupe_families(&mut tree);
+        assert_eq!(tree.families.len(), 2, "F1+F2 merged, F3 distinct");
+        let kids: Vec<String> = tree
+            .families
+            .values()
+            .flat_map(|f| f.children.clone())
+            .collect();
+        assert_eq!(kids, vec!["C1"]);
     }
 
     #[test]

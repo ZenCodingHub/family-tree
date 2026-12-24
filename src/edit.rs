@@ -1,5 +1,7 @@
 //! Editing routes: person and family forms and relationship handling.
 
+use std::collections::HashSet;
+
 use askama::Template;
 use axum::{
     extract::{Form, Path, State},
@@ -295,7 +297,16 @@ pub fn apply_relations(tree: &mut Tree, nid: &str, form: &PersonForm) -> Result<
         }
     }
 
-    // --- children: one family per selected child, with this person as parent ---
+    // --- children: one family per selected child, with this person as parent.
+    // Only genuinely *new* selections create anything: a child already in a
+    // family with this person is left where it is, so re-saving an unchanged
+    // form stays a no-op and never stacks another family for the same kid.
+    // (Snapshot ids first so later mutations don't fight the borrow.)
+    let my_children: HashSet<String> = tree
+        .child_families(nid)
+        .iter()
+        .flat_map(|f| f.children.iter().cloned())
+        .collect();
     for raw in &form.add_child {
         let cid = norm_xref(raw);
         if cid.is_empty() {
@@ -303,6 +314,9 @@ pub fn apply_relations(tree: &mut Tree, nid: &str, form: &PersonForm) -> Result<
         }
         if cid == nid || !tree.individuals.contains_key(&cid) {
             return Err("unknown or invalid person in relationships".into());
+        }
+        if my_children.contains(&cid) {
+            continue;
         }
         // Gender-aware parent placement.
         let (husb, wif) = if tree.ind(nid).map(|p| p.sex) == Some(Some('F')) {
@@ -382,6 +396,8 @@ pub async fn new_person_form(
             death_place: None,
             famc: None,
             fams: Vec::new(),
+            attributes: Vec::new(),
+            obje: Vec::new(),
             note: None,
         },
         people: people_options(&tree),
@@ -522,9 +538,10 @@ pub async fn edit_person_submit(
             ind.surname = form.surname.trim().to_string();
             ind.sex = parse_sex(&form.sex);
             ind.birt_date = merge_date(&form.birt_year, &form.birt_note);
-            ind.birt_place = opt(&form.birt_note);
+            // Places are not editable through this form (the note field feeds
+            // the date); keep whatever place is already stored instead of
+            // letting an unchanged save invent one from the date note.
             ind.death_date = merge_date(&form.death_year, &form.death_note);
-            ind.death_place = opt(&form.death_note);
             ind.note = opt(&form.note);
             match apply_relations(tree, ind_id_for_closure.as_str(), &form) {
                 Ok(()) => true,
@@ -587,10 +604,19 @@ pub async fn edit_person_submit(
 fn merge_date(year: &str, note: &str) -> Option<String> {
     let y = year.trim();
     let n = note.trim();
+    // A note that already contains a full four-digit year (e.g. "1 Jan 1929")
+    // is kept verbatim; the year select only contributes when the note has no
+    // year of its own. This keeps dates like "1 Jan 1929" from being split
+    // into a bare "Jan 1929" plus a bogus place.
+    let note_has_year = !n.is_empty()
+        && n.split(|c: char| !c.is_ascii_digit())
+            .filter_map(|p| p.parse::<u16>().ok())
+            .any(|y| (1000..=2100).contains(&y));
     match (y.is_empty(), n.is_empty()) {
         (true, true) => None,
         (false, true) => Some(y.to_string()),
         (true, false) => Some(n.to_string()),
+        (false, false) if note_has_year => Some(n.to_string()),
         (false, false) => Some(format!("{n} {y}")),
     }
 }
@@ -634,11 +660,13 @@ pub async fn add_person(
                 surname: form.surname.trim().to_string(),
                 sex: parse_sex(&form.sex),
                 birt_date: merge_date(&form.birt_year, &form.birt_note),
-                birt_place: opt(&form.birt_note),
+                birt_place: None,
                 death_date: merge_date(&form.death_year, &form.death_note),
-                death_place: opt(&form.death_note),
+                death_place: None,
                 famc: None,
                 fams: Vec::new(),
+                attributes: Vec::new(),
+                obje: Vec::new(),
                 note: opt(&form.note),
             };
             tree.individuals.insert(nid.clone(), ind);
@@ -874,15 +902,29 @@ pub async fn new_family(
             return Err(AppError(StatusCode::BAD_REQUEST, "unknown wife".into()));
         }
     }
-    let fam_id = {
+    let (fam_id, created) = {
         let tree = state.store.tree().await;
-        let mut n = 1u32;
-        loop {
-            let cand = format!("F{n}");
-            if !tree.families.contains_key(&cand) {
-                break cand;
+        // Reuse an existing family with the same couple instead of creating a
+        // duplicate (mutate-time dedupe would otherwise remove it instantly).
+        let existing = tree
+            .families
+            .values()
+            .find(|f| {
+                f.husband.as_deref() == Some(h.as_str()) && f.wife.as_deref() == Some(w.as_str())
+            })
+            .map(|f| (f.id.clone(), false));
+        match existing {
+            Some(pair) => pair,
+            None => {
+                let mut n = 1u32;
+                loop {
+                    let cand = format!("F{n}");
+                    if !tree.families.contains_key(&cand) {
+                        break (cand, true);
+                    }
+                    n += 1;
+                }
             }
-            n += 1;
         }
     };
     let redirect_path = format!("/f/{fam_id}");
@@ -892,7 +934,7 @@ pub async fn new_family(
         .mutate(move |tree| {
             let fam_id2 = &fam_id;
             if tree.families.contains_key(fam_id2) {
-                return false;
+                return !created; // existing family reused: nothing to write
             }
             if !h.is_empty() {
                 if let Some(i) = tree.individuals.get_mut(&h) {
@@ -917,7 +959,7 @@ pub async fn new_family(
                 children: Vec::new(),
             };
             tree.families.insert(fam_id2.clone(), fam);
-            true
+            created
         })
         .await
         .map_err(AppError::from)?;
@@ -958,6 +1000,8 @@ mod tests {
             death_place: None,
             famc: None,
             fams: Vec::new(),
+            attributes: Vec::new(),
+            obje: Vec::new(),
             note: None,
         }
     }
@@ -1030,6 +1074,64 @@ mod tests {
             Some(vec!["F1".to_string()])
         );
         assert_eq!(tree.fam("F1").unwrap().children, vec!["C".to_string()]);
+    }
+
+    /// Re-saving someone whose existing children are still pre-selected on the
+    /// form must not stack another family per child.
+    #[test]
+    fn apply_relations_preset_children_stay_put() {
+        let mut tree = Tree::default();
+        for id in ["P", "C1", "C2"] {
+            tree.individuals.insert(id.into(), person(id));
+        }
+        tree.families.insert(
+            "F1".into(),
+            FamilyRec {
+                id: "F1".into(),
+                husband: Some("P".into()),
+                wife: None,
+                marriage_date: None,
+                marriage_place: None,
+                children: vec!["C1".to_string(), "C2".to_string()],
+            },
+        );
+        reindex(&mut tree);
+
+        // Simulate an unchanged save where the multi-select posts the
+        // already-linked children back (the frontend pre-selects them).
+        let mut f = form("", "");
+        f.add_child = vec!["C1".to_string(), "C2".to_string()];
+        apply_relations(&mut tree, "P", &f).unwrap();
+        assert_eq!(tree.families.len(), 1, "no duplicate child families");
+        assert_eq!(tree.fam("F1").unwrap().children, vec!["C1".to_string(), "C2".to_string()]);
+    }
+
+    /// A new child selection still creates its own single-parent family.
+    #[test]
+    fn apply_relations_new_child_gets_family() {
+        let mut tree = Tree::default();
+        for id in ["P", "C1", "C3"] {
+            tree.individuals.insert(id.into(), person(id));
+        }
+        tree.families.insert(
+            "F1".into(),
+            FamilyRec {
+                id: "F1".into(),
+                husband: Some("P".into()),
+                wife: None,
+                marriage_date: None,
+                marriage_place: None,
+                children: vec!["C1".to_string()],
+            },
+        );
+        reindex(&mut tree);
+
+        let mut f = form("", "");
+        f.add_child = vec!["C3".to_string()];
+        apply_relations(&mut tree, "P", &f).unwrap();
+        assert_eq!(tree.families.len(), 2);
+        let others: Vec<&FamilyRec> = tree.families.values().filter(|f| f.id != "F1").collect();
+        assert_eq!(others[0].children, vec!["C3".to_string()]);
     }
 
     /// Choosing a different mother drops the stale link and keeps siblings'
